@@ -299,25 +299,34 @@ V.directory=()=>{
 };
 
 /* ---------- settings ---------- */
-const THEME_KEY="kht-theme",THEMES=[["system","System"],["light","Light"],["dark","Dark"]];
-const themePref=()=>{try{return localStorage.getItem(THEME_KEY)||"system"}catch{return "system"}};
-const applyTheme=p=>{
-  const dark=p==="dark"||(p==="system"&&matchMedia("(prefers-color-scheme: dark)").matches);
-  document.documentElement.dataset.theme=dark?"dark":"light";
-  try{localStorage.setItem(THEME_KEY,p)}catch{}
+const THEME_KEY="kht-theme",THEMES=[["system","System"],["light","Light"],["dark","Dark"]],THEME_VALUES=THEMES.map(t=>t[0]);
+// The roster document is the source of truth; localStorage only caches the last
+// choice so the page can paint the right theme before Firestore answers.
+const cachedTheme=()=>{try{const p=localStorage.getItem(THEME_KEY);return THEME_VALUES.includes(p)?p:"system"}catch{return "system"}};
+const paintTheme=p=>{document.documentElement.dataset.theme=p==="dark"||(p==="system"&&matchMedia("(prefers-color-scheme: dark)").matches)?"dark":"light"};
+let themeChoice=cachedTheme();
+const setTheme=p=>{
+  themeChoice=THEME_VALUES.includes(p)?p:"system";
+  paintTheme(themeChoice);
+  try{localStorage.setItem(THEME_KEY,themeChoice)}catch{}
 };
+setTheme(themeChoice);
 V.settings=()=>{
-  const pref=themePref();
+  const pref=themeChoice;
   main.innerHTML=head("Settings","Appearance, notifications, and account options.")
-    +card(`<h3>Appearance</h3><p class="note">Saved in this browser. System follows your device's light or dark setting.</p><div class="seg" id="thm" role="group" aria-label="Theme">${THEMES.map(([v,l])=>`<button class="${pref===v?"on":""}" data-thm="${v}" aria-pressed="${pref===v}">${l}</button>`).join("")}</div>`)
+    +card(`<h3>Appearance</h3><p class="note">Saved to your account, so it follows you to any device. System follows your device's light or dark setting.</p><div class="seg" id="thm" role="group" aria-label="Theme">${THEMES.map(([v,l])=>`<button class="${pref===v?"on":""}" data-thm="${v}" aria-pressed="${pref===v}">${l}</button>`).join("")}</div>`)
     +card(`<h3>Notifications</h3><label class="chk"><input type="checkbox" id="nt"${me.notify!==false?" checked":""}> Email notifications for announcements &amp; events</label>`)
     +card(`<h3>Account</h3><p><b>${esc(me.name)}</b><br><small>${esc(email)} • ${esc(me.role||"member")}</small></p><div class="acts"><a class="ghost" href="#profile">Edit profile</a><button class="ghost" id="so2">Sign out</button></div>`);
-  $("#thm").querySelectorAll("[data-thm]").forEach(b=>b.onclick=()=>{applyTheme(b.dataset.thm);toast(b.dataset.thm==="system"?"Theme follows your system setting.":`${b.textContent} theme applied.`);V.settings()});
+  $("#thm").querySelectorAll("[data-thm]").forEach(b=>b.onclick=async()=>{
+    const p=b.dataset.thm,text=b.textContent;
+    setTheme(p);V.settings();
+    try{await updateDoc(doc(db,"roster",email),{theme:p});me.theme=p;toast(p==="system"?"Theme follows your system setting.":`${text} theme saved to your account.`)}
+    catch(x){toast(x.code==="permission-denied"?"Applied in this browser only. Publish the updated Firestore rules to save it to your account.":x.message)}
+  });
   $("#nt").onchange=async e=>{const v=e.target.checked;try{await updateDoc(doc(db,"roster",email),{notify:v});me.notify=v;toast(v?"Email notifications on.":"Email notifications off.")}catch(x){toast(x.message);e.target.checked=!v}};
   $("#so2").onclick=()=>signOut(auth);
 };
-applyTheme(themePref());
-matchMedia("(prefers-color-scheme: dark)").addEventListener("change",()=>{if(themePref()==="system")applyTheme("system")});
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change",()=>{if(themeChoice==="system")paintTheme("system")});
 
 /* ---------- admin panel ---------- */
 let ap={q:"",sel:""};
@@ -486,6 +495,7 @@ onAuthStateChanged(auth,async u=>{
   let r;try{r=await getDoc(doc(db,"roster",email))}catch(e){toast(e.message);return deny(u)}
   if(!r.exists()||r.data().status!=="active")return deny(u);
   me={...r.data(),name:r.data().name||u.displayName||email};
+  setTheme(THEME_VALUES.includes(me.theme)?me.theme:"system");
   G.push(onSnapshot(collection(db,"committees"),s=>{D.committees=s.docs.map(d=>({id:d.id,...d.data()}))}));
   shell();show("app");go(location.hash.slice(1));
 });

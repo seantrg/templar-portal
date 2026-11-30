@@ -16,7 +16,8 @@ service cloud.firestore {
       allow list: if member();
       allow write: if admin();
       allow update: if member() && em() == e
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'phone', 'photo', 'notify'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'phone', 'photo', 'notify', 'theme'])
+        && (!('theme' in request.resource.data) || request.resource.data.theme in ['system', 'light', 'dark'])
         && (!('photo' in request.resource.data) || request.resource.data.photo.size() < 60000)
         && (!('phone' in request.resource.data) || request.resource.data.phone.size() <= 30);
     }

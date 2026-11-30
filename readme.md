@@ -4,9 +4,11 @@
 
 **Preferences → Settings** holds appearance and account options:
 
-- **Theme** — System, Light or Dark. System follows the device's light/dark setting and updates when it changes. The choice is saved in the browser (`localStorage`, key `kht-theme`) and applied before the page paints, so there is no flash of the wrong theme.
+- **Theme** — System, Light or Dark. System follows the device's light/dark setting and updates when it changes. The choice is saved on the member's roster document (`theme` field), so it follows them to any device. A `localStorage` copy (key `kht-theme`) is only a cache so the page paints the right theme before Firestore answers and avoids a flash.
 - **Notifications** — the same email-announcement preference shown on the profile, saved to the member's roster document.
 - **Account** — shortcuts to edit your profile or sign out.
+
+Because the theme lives on the roster document, the updated `firestore.rules` must be published in **Firebase Console → Firestore Database → Rules**. Until then a theme change applies in that browser only, and the app tells you so.
 
 ## Admin panel
 
