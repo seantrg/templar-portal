@@ -43,12 +43,12 @@ const card=h=>`<div class="card">${h}</div>`;
 const stat=(l,v,s="")=>`<div class="stat"><small>${l}</small><b>${v}</b><span>${s}</span></div>`;
 const empty=t=>`<p class="empty">${t}</p>`;
 const btn=(a,l,c="ghost sm")=>`<button class="${c}" data-a="${a}">${l}</button>`;
-const opts=a=>a.map(o=>`<option>${esc(o)}</option>`).join("");
+const opts=(a,sel)=>a.map(o=>`<option${sel!==undefined&&String(o)===String(sel)?" selected":""}>${esc(o)}</option>`).join("");
 
 function form(title,fields,save){
   const d=$("#dlg");
   d.innerHTML=`<form method="dialog"><h3>${title}</h3>${fields.map(f=>`<label>${f.l}${
-    f.o?`<select name="${f.k}">${opts(f.o)}</select>`
+    f.o?`<select name="${f.k}">${opts(f.o,f.v)}</select>`
     :f.t==="area"?`<textarea name="${f.k}" required></textarea>`
     :`<input name="${f.k}" type="${f.t||"text"}"${f.t==="number"?' step="0.25" min="0"':""}${f.max!==undefined?` max="${f.max}"`:""}${f.v!==undefined?` value="${esc(f.v)}"`:""}${f.r===false?"":" required"}>`}</label>`).join("")}
     <div class="row"><button value="x" formnovalidate class="ghost">Cancel</button><button value="ok" class="btn">Save</button></div></form>`;
@@ -298,6 +298,78 @@ V.directory=()=>{
   need(adm()?["roster","accessRequests"]:["roster"],paint);
 };
 
+/* ---------- admin panel ---------- */
+let ap={q:"",sel:""};
+const byName=(a,b)=>(a.name||a.id||"").localeCompare(b.name||b.id||"");
+const hoursFor=id=>(D.hours||[]).filter(h=>h.email===id).sort((a,b)=>ms(b)-ms(a));
+const attFor=id=>(D.attendance||[]).filter(a=>a.email===id).sort((a,b)=>ms(b)-ms(a));
+const linkHours=a=>(D.hours||[]).find(h=>h.id===`checkin_${a.id}`);
+const entr=(n,w)=>`${n} ${w}${n===1?"":"ies"}`;
+async function delHours(h){
+  if(!h)return toast("That service-hour entry is no longer available.");
+  if(!confirm(`Remove ${h.hours} hour${+h.hours===1?"":"s"} logged for “${h.project||"this entry"}”?`))return;
+  try{await deleteDoc(doc(db,"hours",h.id));toast("Service hours removed.")}catch(x){toast(x.message)}
+}
+async function delAttendance(a){
+  if(!a)return toast("That attendance record is no longer available.");
+  const linked=linkHours(a),what=a.status==="Present"?"check-in":"excused mark";
+  if(!confirm(`Remove ${a.name||a.email}’s ${what} for “${a.eventTitle}”${linked?` and the ${hourLabel(+linked.hours)} it logged`:``}?`))return;
+  try{
+    if(linked)await deleteDoc(doc(db,"hours",linked.id));
+    await deleteDoc(doc(db,"attendance",a.id));
+    toast(linked?"Check-in and its service hours were removed.":"Attendance removed.")
+  }catch(x){toast(x.message)}
+}
+async function delAllHours(id){
+  const rows=hoursFor(id);
+  if(!rows.length)return toast("No service hours to remove.");
+  if(!confirm(`Remove all ${entr(rows.length,"service-hour entry")} for ${id}?`))return;
+  try{await Promise.all(rows.map(r=>deleteDoc(doc(db,"hours",r.id))));toast(`Removed ${entr(rows.length,"service-hour entry")}.`)}catch(x){toast(x.message)}
+}
+async function delAllAttendance(id){
+  const rows=attFor(id);
+  if(!rows.length)return toast("No attendance to remove.");
+  const linked=rows.map(linkHours).filter(Boolean);
+  if(!confirm(`Remove all ${entr(rows.length,"attendance record")} for ${id}${linked.length?` and ${entr(linked.length,"linked service-hour entry")}`:``}?`))return;
+  try{
+    await Promise.all([...linked.map(h=>deleteDoc(doc(db,"hours",h.id))),...rows.map(a=>deleteDoc(doc(db,"attendance",a.id)))]);
+    toast(`Removed ${entr(rows.length,"attendance record")}.`)
+  }catch(x){toast(x.message)}
+}
+V.admin=()=>{
+  if(!adm())return;
+  main.innerHTML=head("Admin Panel","Change roles and access, edit member profiles, and remove service hours or attendance.",`<span class="pill">Administrator</span>`)
+    +`<div class="admin"><aside class="card admin-list"><h3>Members</h3><input id="aq" type="search" placeholder="Search name or email…" aria-label="Search members"><div id="al"></div></aside><div id="ap"></div></div>`;
+  const search=$("#aq");search.value=ap.q;
+  search.oninput=()=>{ap.q=search.value;paint()};
+  need(["roster","hours","attendance"],()=>{
+    if(!D.roster.some(m=>m.id===ap.sel))ap.sel=(D.roster.slice().sort(byName)[0]||{}).id||"";
+    paint();
+  });
+  function paint(){
+    const term=ap.q.trim().toLowerCase();
+    const list=D.roster.filter(m=>(m.name||"").toLowerCase().includes(term)||m.id.toLowerCase().includes(term)).sort(byName);
+    $("#al").innerHTML=list.map(m=>`<button type="button" class="a-row${m.id===ap.sel?" on":""}" data-m="${esc(m.id)}"><span>${esc(m.name||m.id)}</span><small>${esc(m.role||"member")} • ${esc(m.status||"active")}</small></button>`).join("")||empty("No members match.");
+    $("#al").querySelectorAll("[data-m]").forEach(b=>b.onclick=()=>{ap.sel=b.dataset.m;paint()});
+    const m=D.roster.find(x=>x.id===ap.sel),panel=$("#ap");
+    if(!m){panel.innerHTML=card(empty("Select a member to manage."));return}
+    const self=m.id===email,h=hoursFor(m.id),att=attFor(m.id),approved=sum(h.filter(x=>x.status==="Approved")),role=m.role||"member",st=m.status||"active";
+    const hourRows=h.map(x=>`<tr><td>${dstr(x)}</td><td>${esc(x.project)}</td><td>${esc(x.hours)}</td><td><span class="pill">${esc(x.status)}</span></td><td>${btn(`adh|${esc(x.id)}`,"Remove")}</td></tr>`).join("");
+    const attRows=att.map(a=>`<tr><td>${esc(a.eventTitle)}</td><td>${esc((a.eventDate||"").slice(0,10))}</td><td><span class="pill">${esc(a.status)}</span></td><td>${btn(`ada|${esc(a.id)}`,"Remove")}</td></tr>`).join("");
+    panel.innerHTML=card(`<div class="split"><div><h2>${esc(m.name||m.id)}</h2><small>${esc(m.id)}${m.committee?" • "+esc(m.committee):""}${m.gradYear?" • Class of "+esc(m.gradYear):""}</small></div><span class="pill">${esc(role)}</span></div><div class="acts"><button class="ghost sm" id="aedit">✎ Edit profile</button></div>`)
+      +card(`<h3>Role &amp; access</h3>${self?`<p class="note">This is your own account. Another administrator must change your role or access.</p>`:""}
+        <div class="frow"><label class="fl"><span>Role</span><select data-a="set|roster|${esc(m.id)}|role"${self?" disabled":""}>${["member","officer","admin"].map(r=>`<option${r===role?" selected":""}>${r}</option>`).join("")}</select></label>
+        <label class="fl"><span>Access</span><select data-a="set|roster|${esc(m.id)}|status"${self?" disabled":""}>${["active","inactive"].map(s=>`<option${s===st?" selected":""}>${s}</option>`).join("")}</select></label></div>
+        <small>Changes apply immediately. Inactive members cannot sign in to the portal.</small>`)
+      +card(`<div class="split"><h3>Service hours</h3><span class="pill">${approved.toFixed(1)} approved</span></div><div class="tw"><table><thead><tr><th>Date</th><th>Project</th><th>Hours</th><th>Status</th><th></th></tr></thead><tbody>${hourRows||`<tr><td colspan="5">${empty("No service hours logged.")}</td></tr>`}</tbody></table></div>${h.length?`<div class="acts">${btn(`adhh|${esc(m.id)}`,"Remove all hours")}</div>`:""}`)
+      +card(`<div class="split"><h3>Attendance</h3><span class="pill">${att.length} record${att.length===1?"":"s"}</span></div><div class="tw"><table><thead><tr><th>Event</th><th>Date</th><th>Status</th><th></th></tr></thead><tbody>${attRows||`<tr><td colspan="4">${empty("No attendance recorded.")}</td></tr>`}</tbody></table></div>${att.length?`<div class="acts">${btn(`adaa|${esc(m.id)}`,"Remove all attendance")}</div>`:""}<p class="note">Removing a check-in also removes the service hours it logged.</p>`);
+    $("#aedit").onclick=()=>form(`Edit ${m.name||m.id}`, [
+      {k:"name",l:"Name",v:m.name||""},{k:"phone",l:"Phone number",t:"tel",r:false,v:m.phone||""},
+      {k:"committee",l:"Committee",o:["",...cnames()],v:m.committee||""},{k:"gradYear",l:"Grad year",r:false,v:m.gradYear||""}],
+      o=>updateDoc(doc(db,"roster",m.id),{name:o.name.trim(),phone:o.phone.trim(),committee:o.committee,gradYear:o.gradYear.trim()}));
+  }
+};
+
 /* ---------- profile ---------- */
 const avatar=(big="")=>me.photo?`<img class="av ${big}" src="${esc(me.photo)}" alt="">`:`<span class="av ${big}">${esc(me.name[0])}</span>`;
 function resize(file,px=160){
@@ -328,6 +400,10 @@ async function act(b){
     else if(a==="checkin"||a==="excuse")await recordAttendance(c,a==="checkin"?"Present":"Excused");
     else if(a==="del"){if(confirm("Delete this item?"))await deleteDoc(doc(db,c,i))}
     else if(a==="set")await updateDoc(doc(db,c,i),{[f]:val});
+    else if(a==="adh")await delHours((D.hours||[]).find(h=>h.id===c));
+    else if(a==="ada")await delAttendance((D.attendance||[]).find(x=>x.id===c));
+    else if(a==="adhh")await delAllHours(c);
+    else if(a==="adaa")await delAllAttendance(c);
     else if(a==="vote"){await setDoc(doc(db,"polls",c,"ballots",email),{choice:+i,email,at:serverTimestamp()});fill(D.polls.find(p=>p.id===c))}
     else if(a==="approve"){const q=D.accessRequests.find(x=>x.id===c);
       await setDoc(doc(db,"roster",c),{name:q.name||c,role:"member",status:"active",committee:"",gradYear:""});
@@ -342,7 +418,7 @@ const NAV=[["Core",[["dashboard","Dashboard","▦"],["announcements","Announceme
  ["Brotherhood",[["committees","Committees","⚑"],["prayers","Prayer Requests","✚"],["hours","Service Hours","♡"],["attendance","Attendance","☑"],["voting","Voting Center","⚖"],["recognition","Recognition Wall","★"],["directory","Member Directory","☰"]]]];
 
 function go(v){
-  if(!V[v])v="dashboard";
+  if(!V[v]||(v==="admin"&&!adm()))v="dashboard";
   document.querySelectorAll("#nav a").forEach(a=>a.classList.toggle("on",a.dataset.v===v));
   $("#nav").classList.remove("open");V[v]();window.scrollTo(0,0);
 }
@@ -350,8 +426,9 @@ window.onhashchange=()=>me&&go(location.hash.slice(1));
 $("#burger").onclick=()=>$("#nav").classList.toggle("open");
 
 function shell(){
+  const groups=adm()?[...NAV,["Administration",[["admin","Admin Panel","⚙"]]]]:NAV;
   $("#nav").innerHTML=`<div class="brand"><span class="cross">✠</span><div><b>KHT Portal</b><i>${esc(me.role)}</i></div></div>`
-    +NAV.map(([g,it])=>`<h4>${g}</h4>`+it.map(([id,l,ic])=>`<a href="#${id}" data-v="${id}"><span>${ic}</span>${l}</a>`).join("")).join("")
+    +groups.map(([g,it])=>`<h4>${g}</h4>`+it.map(([id,l,ic])=>`<a href="#${id}" data-v="${id}"><span>${ic}</span>${l}</a>`).join("")).join("")
     +`<div class="who"><a href="#profile" class="pl">${avatar()}<div><b>${esc(me.name)}</b><small>${esc(email)}</small></div></a><button id="out" title="Sign out" aria-label="Sign out">⎋</button></div>`;
   $("#out").onclick=()=>signOut(auth);
 }

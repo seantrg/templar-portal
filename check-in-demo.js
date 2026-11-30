@@ -1,5 +1,5 @@
 // Offline fixtures used only by the explicitly labeled check-in demo. No Firebase access.
-const storageKey="kht-check-in-demo-v1";
+const storageKey="kht-check-in-demo-v2";
 const email="member@example.test";
 const localTime=t=>new Date(t-new Date(t).getTimezoneOffset()*60000).toISOString().slice(0,16);
 const stamp=t=>({millis:t});
@@ -8,8 +8,20 @@ const sampleEvent=(title,minutes,serviceHours,location)=>{
   return {title,start:localTime(t),startsAt:stamp(t),serviceHours,location,committee:"Service"};
 };
 const seed=()=>({
-  roster:{[email]:{name:"Demo Member",status:"active",role:"officer",committee:"Service"}},
-  committees:{service:{name:"Service"}},
+  roster:{
+    [email]:{name:"Demo Member",status:"active",role:"admin",committee:"Service"},
+    "alex@example.test":{name:"Alex Rivera",status:"active",role:"officer",committee:"Social",gradYear:"2027",phone:"(555) 010-0134"},
+    "jordan@example.test":{name:"Jordan Lee",status:"inactive",role:"member",committee:"Service",gradYear:"2026"},
+  },
+  committees:{service:{name:"Service"},social:{name:"Social"}},
+  hours:{
+    manual_alex:{project:"Chapter Cleanup",hours:3,committee:"Service",email:"alex@example.test",by:"alex@example.test",byName:"Alex Rivera",status:"Approved",at:stamp(Date.now()-172800000)},
+    manual_jordan:{project:"Food Drive",hours:2,committee:"Service",email:"jordan@example.test",by:"jordan@example.test",byName:"Jordan Lee",status:"Approved",at:stamp(Date.now()-259200000)},
+  },
+  attendance:{
+    ["pantry_alex@example.test"]:{eventId:"pantry",eventTitle:"Food Pantry Shift",eventDate:localTime(Date.now()-1800000),email:"alex@example.test",name:"Alex Rivera",status:"Present",by:"alex@example.test",at:stamp(Date.now()-1800000)},
+    ["meeting_jordan@example.test"]:{eventId:"meeting",eventTitle:"Chapter Meeting",eventDate:localTime(Date.now()-3600000),email:"jordan@example.test",name:"Jordan Lee",status:"Excused",by:"jordan@example.test",at:stamp(Date.now()-3600000)},
+  },
   events:{
     pantry:sampleEvent("Food Pantry Shift",-30,2,"Community Food Pantry"),
     meeting:sampleEvent("Chapter Meeting",-60,0,"Chapter Hall"),
