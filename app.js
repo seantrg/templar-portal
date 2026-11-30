@@ -4,11 +4,14 @@ const firebase=demo?await import("./check-in-demo.js"):Object.assign({},...await
   import("https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js"),
   import("https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js"),
   import("https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js"),
+  import("https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js"),
 ]));
 const {initializeApp,getAuth,GoogleAuthProvider,signInWithPopup,signInWithRedirect,onAuthStateChanged,signOut,
-  getFirestore,collection,doc,getDoc,getDocs,setDoc,addDoc,updateDoc,deleteDoc,onSnapshot,query,orderBy,limit,serverTimestamp,runTransaction}=firebase;
+  getFirestore,collection,doc,getDoc,getDocs,setDoc,addDoc,updateDoc,deleteDoc,onSnapshot,query,orderBy,limit,serverTimestamp,runTransaction,
+  getStorage,ref,uploadBytesResumable,getDownloadURL,deleteObject}=firebase;
 if(demo)document.querySelector("#demo-notice").hidden=false;
 const auth=getAuth(initializeApp(firebaseConfig)),db=getFirestore(auth.app);
+const storage=(demo||firebaseConfig.storageBucket)?getStorage(auth.app):null;
 const $=s=>document.querySelector(s),main=$("#main");
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 let me=null,email="",unsubs=[],G=[],D={};
@@ -161,15 +164,98 @@ V.announcements=()=>{
   need(["announcements"],paint);
 };
 
+/* ---------- chat attachments ---------- */
+const MAX_IMG=5*1024*1024,MAX_VID=25*1024*1024;
+const loadImg=file=>new Promise((res,rej)=>{
+  const img=new Image(),u=URL.createObjectURL(file);
+  img.onload=()=>{URL.revokeObjectURL(u);res(img)};
+  img.onerror=()=>{URL.revokeObjectURL(u);rej(new Error("That image could not be read."))};
+  img.src=u;
+});
+async function shrinkImage(file,max=1600,quality=.82){
+  if(file.type==="image/gif")return file;
+  const img=await loadImg(file),w=img.naturalWidth,h=img.naturalHeight,scale=Math.min(1,max/Math.max(w,h));
+  if(scale===1&&file.size<=1.5*1024*1024)return file;
+  const c=document.createElement("canvas");
+  c.width=Math.max(1,Math.round(w*scale));c.height=Math.max(1,Math.round(h*scale));
+  c.getContext("2d").drawImage(img,0,0,c.width,c.height);
+  const blob=await new Promise(r=>c.toBlob(r,"image/jpeg",quality));
+  return blob?new File([blob],file.name.replace(/\.[^.]+$/,"")+".jpg",{type:"image/jpeg"}):file;
+}
+async function uploadChatMedia(file,onProgress){
+  const kind=file.type.startsWith("video/")?"video":"image",name=file.name||kind;
+  const id=(crypto.randomUUID?.()||`${Date.now()}-${Math.random().toString(36).slice(2)}`).slice(0,36);
+  const safe=name.replace(/[^\w.\-]+/g,"_").slice(-60);
+  const path=`chat/${email}/${id}-${safe}`;
+  const r=ref(storage,path),task=uploadBytesResumable(r,file,{contentType:file.type||"application/octet-stream"});
+  task.on("state_changed",s=>{if(s.totalBytes)onProgress(Math.round(100*s.bytesTransferred/s.totalBytes))});
+  await task;
+  return {url:await getDownloadURL(r),path,kind,name:name.slice(0,120),size:file.size};
+}
+async function removeDoc(col,id){
+  const row=(D[col]||[]).find(x=>x.id===id);
+  if(col==="chat"&&row?.media?.path&&storage){
+    try{await deleteObject(ref(storage,row.media.path))}catch{}
+  }
+  await deleteDoc(doc(db,col,id));
+}
+let chatFile=null,chatBusy=false;
 V.chat=()=>{
   main.innerHTML=head("General Chat","Chapter-wide brotherhood communication.",`<input id="q" placeholder="Search messages…" style="width:220px">`)
-    +`<div class="chat"><div id="msgs"></div><form id="f"><input id="m" placeholder="Message the chapter…" autocomplete="off" required><button class="btn">Send</button></form></div>`;
+    +`<div class="chat"><div id="msgs"></div><div id="stage" class="stage" hidden></div><form id="f"><button type="button" class="ghost att" id="att"${storage?"":" disabled"} title="${storage?"Add a photo or video":"Photo and video sharing needs Firebase Storage"}">📎</button><input type="file" id="af" accept="image/*,video/*" hidden><input id="m" placeholder="Message the chapter…" autocomplete="off"><button class="btn" id="send">Send</button></form></div>`
+    +(storage?"":`<p class="note">Photos and videos need a Firebase Storage bucket — see the readme.</p>`);
+  const media=m=>!m?"":m.kind==="video"
+    ?`<video class="att-vid" src="${esc(m.url)}" controls preload="metadata" playsinline></video>`
+    :`<a href="${esc(m.url)}" target="_blank" rel="noopener"><img class="att-img" src="${esc(m.url)}" alt="${esc(m.name||"Photo")}" loading="lazy"></a>`;
   const paint=()=>{const q=$("#q").value.toLowerCase(),el=$("#msgs");
-    el.innerHTML=D.chat.filter(m=>m.text.toLowerCase().includes(q)).sort((a,b)=>ms(a)-ms(b))
-      .map(m=>`<div class="msg ${m.by===email?"me":""}"><small>${esc(m.byName)} • ${new Date(ms(m)).toLocaleTimeString([],{timeStyle:"short"})}${off()?btn(`del|chat|${m.id}`,"×","x"):""}</small><p>${esc(m.text)}</p></div>`).join("")||empty("No messages yet. Say hello.");
+    el.innerHTML=D.chat.filter(m=>(m.text||"").toLowerCase().includes(q)).sort((a,b)=>ms(a)-ms(b))
+      .map(m=>`<div class="msg ${m.by===email?"me":""}"><small>${esc(m.byName)} • ${new Date(ms(m)).toLocaleTimeString([],{timeStyle:"short"})}${off()?btn(`del|chat|${m.id}`,"×","x"):""}</small>${m.text?`<p>${esc(m.text)}</p>`:""}${media(m.media)}</div>`).join("")||empty("No messages yet. Say hello.");
     el.scrollTop=el.scrollHeight};
+  const stage=()=>{
+    const el=$("#stage");
+    if(!chatFile){el.hidden=true;el.innerHTML="";return}
+    const vid=chatFile.type.startsWith("video/");
+    el.hidden=false;
+    el.innerHTML=`<span class="chip-file">${vid?"🎬":"🖼"}<b>${esc(chatFile.name)}</b><small>${(chatFile.size/1048576).toFixed(1)} MB</small></span><button type="button" class="x" id="unstage" aria-label="Remove attachment">×</button><span class="note" id="prog"></span>`;
+    $("#unstage").onclick=()=>{chatFile=null;stage()};
+  };
+  stage();
+  if(storage){
+    $("#att").onclick=()=>$("#af").click();
+    $("#af").onchange=e=>{
+      const f=e.target.files?.[0];e.target.value="";
+      if(!f)return;
+      if(!/^(image|video)\//.test(f.type))return toast("Choose a photo or video.");
+      if(f.type.startsWith("video/")&&f.size>MAX_VID)return toast("That video is larger than 25 MB.");
+      if(f.type.startsWith("image/")&&f.size>25*1024*1024)return toast("That photo is larger than 25 MB.");
+      chatFile=f;stage();
+    };
+  }
   $("#q").oninput=paint;
-  $("#f").onsubmit=async e=>{e.preventDefault();const i=$("#m"),t=i.value.trim();if(!t)return;i.value="";try{await add("chat",{text:t})}catch(x){toast(x.message)}};
+  $("#f").onsubmit=async e=>{
+    e.preventDefault();
+    if(chatBusy)return;
+    const text=$("#m").value.trim();
+    if(!text&&!chatFile)return;
+    chatBusy=true;$("#send").disabled=true;
+    try{
+      let m=null;
+      if(chatFile){
+        let f=chatFile,prog=$("#prog");
+        if(f.type.startsWith("image/")){if(prog)prog.textContent="Preparing…";f=await shrinkImage(f)}
+        if(f.type.startsWith("image/")&&f.size>MAX_IMG)throw new Error("That photo is still over 5 MB after resizing. Try a smaller image.");
+        if(prog)prog.textContent="Uploading 0%…";
+        m=await uploadChatMedia(f,pct=>{const p=$("#prog");if(p)p.textContent=`Uploading ${pct}%…`});
+      }
+      await add("chat",{text,...(m?{media:m}:{})});
+      $("#m").value="";chatFile=null;stage();
+    }catch(x){
+      toast(x.code==="storage/unauthorized"?"Upload rejected — publish storage.rules for this bucket in the Firebase console."
+        :x.code==="storage/unknown"?"Upload failed — check Storage is enabled and storageBucket in firebase-config.js."
+        :x.code==="storage/retry-limit-exceeded"||x.code==="storage/canceled"?"Upload interrupted. Try again."
+        :x.message);
+    }finally{chatBusy=false;$("#send").disabled=false}
+  };
   need(["chat"],paint);
 };
 
@@ -428,7 +514,7 @@ async function act(b){
   try{
     if(a==="event")eventDetails(c);
     else if(a==="checkin"||a==="excuse")await recordAttendance(c,a==="checkin"?"Present":"Excused");
-    else if(a==="del"){if(confirm("Delete this item?"))await deleteDoc(doc(db,c,i))}
+    else if(a==="del"){if(confirm("Delete this item?"))await removeDoc(c,i)}
     else if(a==="set")await updateDoc(doc(db,c,i),{[f]:val});
     else if(a==="adh")await delHours((D.hours||[]).find(h=>h.id===c));
     else if(a==="ada")await delAttendance((D.attendance||[]).find(x=>x.id===c));

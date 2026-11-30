@@ -62,7 +62,17 @@ th{font-size:.75rem;text-transform:uppercase;color:var(--mut);background:var(--s
 #msgs{flex:1;overflow:auto;padding:1rem;display:flex;flex-direction:column;gap:.6rem}
 .msg{max-width:80%;background:var(--chip);border-radius:10px;padding:.5rem .8rem;align-self:flex-start}
 .msg.me{align-self:flex-end;background:var(--mine)}.msg p{margin:0;overflow-wrap:anywhere}
-#f{display:flex;gap:.6rem;padding:.7rem;border-top:1px solid var(--line)}
+#f{display:flex;gap:.6rem;padding:.7rem;border-top:1px solid var(--line);align-items:center}
+#f #m{flex:1;min-width:0}
+#f .att{flex:none;padding:.45rem .6rem;font-size:1.1rem;line-height:1}
+#f .att:disabled{opacity:.45;cursor:not-allowed}
+.stage{display:flex;align-items:center;gap:.6rem;padding:.55rem .8rem;border-top:1px solid var(--line);background:var(--surface-2);font-size:.85rem;flex-wrap:wrap}
+.chip-file{display:flex;gap:.4rem;align-items:center;min-width:0}
+.chip-file b{font-weight:600;max-width:38ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chip-file small{white-space:nowrap}
+.att-img,.att-vid{display:block;margin-top:.45rem;border-radius:8px;max-width:100%;max-height:320px}
+.att-vid{background:#000}
+.att-img{object-fit:cover}
 .nav{align-items:center;margin-bottom:.6rem}.nav h2{font-size:1.4rem}
 .nav button{width:40px}
 .grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:2px}

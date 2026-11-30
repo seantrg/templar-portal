@@ -40,10 +40,21 @@ service cloud.firestore {
           && get(/databases/$(db)/documents/polls/$(i)).data.status == 'Open';
       }
     }
+    function validMedia(m) {
+      return m is map
+        && m.keys().hasOnly(['url', 'path', 'kind', 'name', 'size'])
+        && m.url is string && m.url.size() <= 2048
+        && m.path is string && m.path.size() <= 300 && m.path.split('/')[1] == em()
+        && m.kind in ['image', 'video']
+        && m.name is string && m.name.size() <= 120
+        && m.size is number;
+    }
     match /chat/{i} {
       allow read: if member();
-      allow create: if member() && mine() && request.resource.data.text is string
-        && request.resource.data.text.size() <= 1000;
+      allow create: if member() && mine()
+        && request.resource.data.keys().hasOnly(['text', 'by', 'byName', 'at', 'media'])
+        && request.resource.data.text is string && request.resource.data.text.size() <= 1000
+        && (!('media' in request.resource.data) || validMedia(request.resource.data.media));
       allow delete: if officer() || (member() && resource.data.by == em());
     }
     match /prayers/{i} {
