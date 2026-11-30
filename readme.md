@@ -1,5 +1,13 @@
 # KHT Portal
 
+## Settings
+
+**Preferences → Settings** holds appearance and account options:
+
+- **Theme** — System, Light or Dark. System follows the device's light/dark setting and updates when it changes. The choice is saved in the browser (`localStorage`, key `kht-theme`) and applied before the page paints, so there is no flash of the wrong theme.
+- **Notifications** — the same email-announcement preference shown on the profile, saved to the member's roster document.
+- **Account** — shortcuts to edit your profile or sign out.
+
 ## Admin panel
 
 Administrators see **Administration → Admin Panel**. Pick a member from the searchable list to:

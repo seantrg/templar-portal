@@ -298,6 +298,27 @@ V.directory=()=>{
   need(adm()?["roster","accessRequests"]:["roster"],paint);
 };
 
+/* ---------- settings ---------- */
+const THEME_KEY="kht-theme",THEMES=[["system","System"],["light","Light"],["dark","Dark"]];
+const themePref=()=>{try{return localStorage.getItem(THEME_KEY)||"system"}catch{return "system"}};
+const applyTheme=p=>{
+  const dark=p==="dark"||(p==="system"&&matchMedia("(prefers-color-scheme: dark)").matches);
+  document.documentElement.dataset.theme=dark?"dark":"light";
+  try{localStorage.setItem(THEME_KEY,p)}catch{}
+};
+V.settings=()=>{
+  const pref=themePref();
+  main.innerHTML=head("Settings","Appearance, notifications, and account options.")
+    +card(`<h3>Appearance</h3><p class="note">Saved in this browser. System follows your device's light or dark setting.</p><div class="seg" id="thm" role="group" aria-label="Theme">${THEMES.map(([v,l])=>`<button class="${pref===v?"on":""}" data-thm="${v}" aria-pressed="${pref===v}">${l}</button>`).join("")}</div>`)
+    +card(`<h3>Notifications</h3><label class="chk"><input type="checkbox" id="nt"${me.notify!==false?" checked":""}> Email notifications for announcements &amp; events</label>`)
+    +card(`<h3>Account</h3><p><b>${esc(me.name)}</b><br><small>${esc(email)} • ${esc(me.role||"member")}</small></p><div class="acts"><a class="ghost" href="#profile">Edit profile</a><button class="ghost" id="so2">Sign out</button></div>`);
+  $("#thm").querySelectorAll("[data-thm]").forEach(b=>b.onclick=()=>{applyTheme(b.dataset.thm);toast(b.dataset.thm==="system"?"Theme follows your system setting.":`${b.textContent} theme applied.`);V.settings()});
+  $("#nt").onchange=async e=>{const v=e.target.checked;try{await updateDoc(doc(db,"roster",email),{notify:v});me.notify=v;toast(v?"Email notifications on.":"Email notifications off.")}catch(x){toast(x.message);e.target.checked=!v}};
+  $("#so2").onclick=()=>signOut(auth);
+};
+applyTheme(themePref());
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change",()=>{if(themePref()==="system")applyTheme("system")});
+
 /* ---------- admin panel ---------- */
 let ap={q:"",sel:""};
 const byName=(a,b)=>(a.name||a.id||"").localeCompare(b.name||b.id||"");
@@ -415,7 +436,8 @@ document.addEventListener("change",e=>{if(e.target.matches("select[data-a]"))act
 
 /* ---------- shell, routing, auth ---------- */
 const NAV=[["Core",[["dashboard","Dashboard","▦"],["announcements","Announcements","✦"],["chat","General Chat","✉"],["calendar","Calendar","▤"],["tasks","Tasks","✓"]]],
- ["Brotherhood",[["committees","Committees","⚑"],["prayers","Prayer Requests","✚"],["hours","Service Hours","♡"],["attendance","Attendance","☑"],["voting","Voting Center","⚖"],["recognition","Recognition Wall","★"],["directory","Member Directory","☰"]]]];
+ [ "Brotherhood",[["committees","Committees","⚑"],["prayers","Prayer Requests","✚"],["hours","Service Hours","♡"],["attendance","Attendance","☑"],["voting","Voting Center","⚖"],["recognition","Recognition Wall","★"],["directory","Member Directory","☰"]]],
+ ["Preferences",[["settings","Settings","⚙"]]]];
 
 function go(v){
   if(!V[v]||(v==="admin"&&!adm()))v="dashboard";
@@ -426,7 +448,7 @@ window.onhashchange=()=>me&&go(location.hash.slice(1));
 $("#burger").onclick=()=>$("#nav").classList.toggle("open");
 
 function shell(){
-  const groups=adm()?[...NAV,["Administration",[["admin","Admin Panel","⚙"]]]]:NAV;
+  const groups=adm()?[...NAV,["Administration",[["admin","Admin Panel","⚔"]]]]:NAV;
   $("#nav").innerHTML=`<div class="brand"><span class="cross">✠</span><div><b>KHT Portal</b><i>${esc(me.role)}</i></div></div>`
     +groups.map(([g,it])=>`<h4>${g}</h4>`+it.map(([id,l,ic])=>`<a href="#${id}" data-v="${id}"><span>${ic}</span>${l}</a>`).join("")).join("")
     +`<div class="who"><a href="#profile" class="pl">${avatar()}<div><b>${esc(me.name)}</b><small>${esc(email)}</small></div></a><button id="out" title="Sign out" aria-label="Sign out">⎋</button></div>`;
