@@ -12,6 +12,6 @@ export const firebaseConfig = {
 // 3. Settings > Upload > Upload presets > Add: signing mode "Unsigned" -> mediaConfig.preset
 // Leave both empty to keep attachments turned off.
 export const mediaConfig = {
-  cloud: "",
-  preset: "",
+  cloud: "uleirili",
+  preset: "templarupload",
 };
