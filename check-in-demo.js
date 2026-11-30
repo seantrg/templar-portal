@@ -61,24 +61,6 @@ export const addDoc=async(p,v)=>setDoc(doc(null,...p.parts,crypto.randomUUID()),
 export const updateDoc=async(p,v)=>setDoc(p,{...state[bucket(p)]?.[key(p)],...v});
 export const deleteDoc=async p=>{delete state[bucket(p)]?.[key(p)];publish()};
 let pending=Promise.resolve();
-/* chat media: in-memory stand-in so the demo can show photos and videos */
-export const getStorage=()=>({}),ref=(_s,path)=>({path}),deleteObject=async()=>{};
-const dataURL=blob=>new Promise(res=>{const r=new FileReader();r.onload=()=>res(r.result);r.onerror=()=>res(URL.createObjectURL(blob));r.readAsDataURL(blob)});
-export function uploadBytesResumable(r,blob){
-  r.blob=blob;
-  const listeners=[];
-  const p=(async()=>{
-    for(const pct of [35,75,100]){await new Promise(done=>setTimeout(done,140));listeners.forEach(cb=>cb({bytesTransferred:blob.size*pct/100,totalBytes:blob.size}))}
-    return {ref:r};
-  })();
-  const task={on:(_e,cb)=>{listeners.push(cb);return task},then:(a,b)=>p.then(a,b),catch:b=>p.catch(b)};
-  return task;
-}
-export const getDownloadURL=async r=>{
-  if(!r.url){const b=r.blob;r.url=(!b||b.type.startsWith("video/")||b.size>700000)?URL.createObjectURL(b):await dataURL(b)}
-  return r.url;
-};
-
 export function runTransaction(_db,handler){
   const result=pending.then(async()=>{
     const draft=structuredClone(state);

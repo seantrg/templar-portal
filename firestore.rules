@@ -42,12 +42,13 @@ service cloud.firestore {
     }
     function validMedia(m) {
       return m is map
-        && m.keys().hasOnly(['url', 'path', 'kind', 'name', 'size'])
-        && m.url is string && m.url.size() <= 2048
-        && m.path is string && m.path.size() <= 300 && m.path.split('/')[1] == em()
+        && m.keys().hasOnly(['url', 'kind', 'name', 'size', 'provider', 'id'])
+        && m.url is string && m.url.size() <= 1000 && m.url.matches('https://.*')
         && m.kind in ['image', 'video']
         && m.name is string && m.name.size() <= 120
-        && m.size is number;
+        && m.size is number && m.size >= 0 && m.size <= 100 * 1024 * 1024
+        && (!('provider' in m) || m.provider == 'cloudinary')
+        && (!('id' in m) || (m.id is string && m.id.size() <= 300));
     }
     match /chat/{i} {
       allow read: if member();

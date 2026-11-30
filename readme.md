@@ -12,14 +12,19 @@ Because the theme lives on the roster document, the updated `firestore.rules` mu
 
 ## Photos and videos in chat
 
-A chat message can carry one photo or video. Files go to Firebase Storage; the message document keeps the download URL, storage path, kind, file name and size.
+A chat message can carry one photo or video. Everything runs on free plans: GitHub Pages for the site, the Firebase **Spark (free)** plan for sign-in and Firestore, and the **Cloudinary free plan** for media. No billing account or credit card is involved anywhere.
 
-1. **Firebase console → Storage → Get started**, and create the default bucket (a brand-new bucket may require the Blaze plan).
-2. Copy the bucket name into `storageBucket` in `firebase-config.js`. Newer projects use `<project>.firebasestorage.app`, older ones use `<project>.appspot.com`.
-3. Publish `storage.rules` under **Storage → Rules**, and the updated `firestore.rules` under **Firestore Database → Rules**.
-4. Deploy, then attach a file in **General Chat**.
+Firebase Storage is deliberately **not** used: creating a bucket on a new project requires the paid Blaze plan.
 
-Photos are resized to at most 1600 px as JPEG before upload and must end up 5 MB or smaller; videos are sent as-is and must be 25 MB or smaller. Files live under `chat/<member email>/`, are readable by signed-in members, and can be deleted by their owner or an officer — deleting a chat message deletes its file too. Without a configured bucket the attach button is disabled and the chat shows a setup note.
+1. Create a free Cloudinary account (no card): <https://cloudinary.com/users/register_free>.
+2. Copy the **cloud name** from the Cloudinary dashboard into `mediaConfig.cloud` in `firebase-config.js`.
+3. **Settings → Upload → Upload presets → Add upload preset**, signing mode **Unsigned** (optionally restrict formats to `jpg,png,webp,gif,mp4,mov,webm`), and copy its name into `mediaConfig.preset`.
+4. Publish the updated `firestore.rules` under **Firestore Database → Rules**.
+5. Deploy, then attach a file in **General Chat**.
+
+Photos are resized to at most 1600 px and re-encoded as JPEG in the browser before upload, and must end up 5 MB or smaller; videos are sent as-is and must be 25 MB or smaller. Images are delivered through `f_auto,q_auto,w_1600,c_limit` to keep bandwidth credits low. If `mediaConfig` is empty the attach button is disabled and the chat shows a setup note.
+
+The free plan gives 25 monthly credits, where 1 credit is about 1 GB of storage, 1 GB of image bandwidth, or 1,000 transformations. Deleting a chat message removes the message record, but unsigned uploads cannot be deleted from the browser without an API secret, so the file stays in the Cloudinary Media Library until you remove it there.
 
 ## Admin panel
 

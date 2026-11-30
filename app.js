@@ -1,17 +1,15 @@
-import {firebaseConfig} from "./firebase-config.js";
+import {firebaseConfig,mediaConfig} from "./firebase-config.js";
 const demo=new URLSearchParams(location.search).get("demo")==="check-in";
 const firebase=demo?await import("./check-in-demo.js"):Object.assign({},...await Promise.all([
   import("https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js"),
   import("https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js"),
   import("https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js"),
-  import("https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js"),
 ]));
 const {initializeApp,getAuth,GoogleAuthProvider,signInWithPopup,signInWithRedirect,onAuthStateChanged,signOut,
-  getFirestore,collection,doc,getDoc,getDocs,setDoc,addDoc,updateDoc,deleteDoc,onSnapshot,query,orderBy,limit,serverTimestamp,runTransaction,
-  getStorage,ref,uploadBytesResumable,getDownloadURL,deleteObject}=firebase;
+  getFirestore,collection,doc,getDoc,getDocs,setDoc,addDoc,updateDoc,deleteDoc,onSnapshot,query,orderBy,limit,serverTimestamp,runTransaction}=firebase;
 if(demo)document.querySelector("#demo-notice").hidden=false;
 const auth=getAuth(initializeApp(firebaseConfig)),db=getFirestore(auth.app);
-const storage=(demo||firebaseConfig.storageBucket)?getStorage(auth.app):null;
+const mediaReady=demo||!!(mediaConfig.cloud&&mediaConfig.preset);
 const $=s=>document.querySelector(s),main=$("#main");
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 let me=null,email="",unsubs=[],G=[],D={};
@@ -183,27 +181,41 @@ async function shrinkImage(file,max=1600,quality=.82){
   return blob?new File([blob],file.name.replace(/\.[^.]+$/,"")+".jpg",{type:"image/jpeg"}):file;
 }
 async function uploadChatMedia(file,onProgress){
-  const kind=file.type.startsWith("video/")?"video":"image",name=file.name||kind;
-  const id=(crypto.randomUUID?.()||`${Date.now()}-${Math.random().toString(36).slice(2)}`).slice(0,36);
-  const safe=name.replace(/[^\w.\-]+/g,"_").slice(-60);
-  const path=`chat/${email}/${id}-${safe}`;
-  const r=ref(storage,path),task=uploadBytesResumable(r,file,{contentType:file.type||"application/octet-stream"});
-  task.on("state_changed",s=>{if(s.totalBytes)onProgress(Math.round(100*s.bytesTransferred/s.totalBytes))});
-  await task;
-  return {url:await getDownloadURL(r),path,kind,name:name.slice(0,120),size:file.size};
-}
-async function removeDoc(col,id){
-  const row=(D[col]||[]).find(x=>x.id===id);
-  if(col==="chat"&&row?.media?.path&&storage){
-    try{await deleteObject(ref(storage,row.media.path))}catch{}
+  const kind=file.type.startsWith("video/")?"video":"image";
+  if(demo){
+    for(const pct of [30,70,100]){await new Promise(r=>setTimeout(r,140));onProgress(pct)}
+    const url=kind==="video"||file.size>900000?URL.createObjectURL(file):await new Promise(res=>{
+      const r=new FileReader();r.onload=()=>res(r.result);r.onerror=()=>res(URL.createObjectURL(file));r.readAsDataURL(file)});
+    return {url,kind,name:file.name,size:file.size,provider:"cloudinary",id:`demo/${Date.now()}`};
   }
-  await deleteDoc(doc(db,col,id));
+  const body=new FormData();
+  body.append("file",file);
+  body.append("upload_preset",mediaConfig.preset);
+  const json=await new Promise((res,rej)=>{
+    const xhr=new XMLHttpRequest();
+    xhr.open("POST",`https://api.cloudinary.com/v1_1/${encodeURIComponent(mediaConfig.cloud)}/auto/upload`);
+    xhr.upload.onprogress=e=>{if(e.lengthComputable)onProgress(Math.round(100*e.loaded/e.total))};
+    xhr.onload=()=>{
+      let data={};
+      try{data=JSON.parse(xhr.responseText)}catch{}
+      if(xhr.status>=200&&xhr.status<300&&data.secure_url)res(data);
+      else rej(new Error(data.error?.message||`Upload failed (${xhr.status}). Check the upload preset.`));
+    };
+    xhr.onerror=()=>rej(new Error("Upload failed. Check your connection and the Cloudinary settings in firebase-config.js."));
+    xhr.send(body);
+  });
+  const out=json.resource_type==="video"?"video":"image";
+  const url=out==="image"?json.secure_url.replace("/upload/","/upload/f_auto,q_auto,w_1600,c_limit/"):json.secure_url;
+  return {url,kind:out,name:(json.original_filename||file.name).slice(0,120),size:json.bytes||file.size,provider:"cloudinary",id:json.public_id};
 }
+// Unsigned browser uploads cannot be deleted from Cloudinary, so removing a
+// message removes the record only; the file stays until pruned in the console.
+const removeDoc=(col,id)=>deleteDoc(doc(db,col,id));
 let chatFile=null,chatBusy=false;
 V.chat=()=>{
   main.innerHTML=head("General Chat","Chapter-wide brotherhood communication.",`<input id="q" placeholder="Search messages…" style="width:220px">`)
-    +`<div class="chat"><div id="msgs"></div><div id="stage" class="stage" hidden></div><form id="f"><button type="button" class="ghost att" id="att"${storage?"":" disabled"} title="${storage?"Add a photo or video":"Photo and video sharing needs Firebase Storage"}">📎</button><input type="file" id="af" accept="image/*,video/*" hidden><input id="m" placeholder="Message the chapter…" autocomplete="off"><button class="btn" id="send">Send</button></form></div>`
-    +(storage?"":`<p class="note">Photos and videos need a Firebase Storage bucket — see the readme.</p>`);
+    +`<div class="chat"><div id="msgs"></div><div id="stage" class="stage" hidden></div><form id="f"><button type="button" class="ghost att" id="att"${mediaReady?"":" disabled"} title="${mediaReady?"Add a photo or video":"Add a free Cloudinary cloud name and preset to enable photos and videos"}">📎</button><input type="file" id="af" accept="image/*,video/*" hidden><input id="m" placeholder="Message the chapter…" autocomplete="off"><button class="btn" id="send">Send</button></form></div>`
+    +(mediaReady?"":`<p class="note">Photos and videos are off until a free Cloudinary cloud name and unsigned upload preset are added to <code>firebase-config.js</code> — see the readme.</p>`);
   const media=m=>!m?"":m.kind==="video"
     ?`<video class="att-vid" src="${esc(m.url)}" controls preload="metadata" playsinline></video>`
     :`<a href="${esc(m.url)}" target="_blank" rel="noopener"><img class="att-img" src="${esc(m.url)}" alt="${esc(m.name||"Photo")}" loading="lazy"></a>`;
@@ -220,7 +232,7 @@ V.chat=()=>{
     $("#unstage").onclick=()=>{chatFile=null;stage()};
   };
   stage();
-  if(storage){
+  if(mediaReady){
     $("#att").onclick=()=>$("#af").click();
     $("#af").onchange=e=>{
       const f=e.target.files?.[0];e.target.value="";
@@ -250,10 +262,7 @@ V.chat=()=>{
       await add("chat",{text,...(m?{media:m}:{})});
       $("#m").value="";chatFile=null;stage();
     }catch(x){
-      toast(x.code==="storage/unauthorized"?"Upload rejected — publish storage.rules for this bucket in the Firebase console."
-        :x.code==="storage/unknown"?"Upload failed — check Storage is enabled and storageBucket in firebase-config.js."
-        :x.code==="storage/retry-limit-exceeded"||x.code==="storage/canceled"?"Upload interrupted. Try again."
-        :x.message);
+      toast(x.message);
     }finally{chatBusy=false;$("#send").disabled=false}
   };
   need(["chat"],paint);
