@@ -1,9 +1,13 @@
-import {initializeApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-import {getAuth,GoogleAuthProvider,signInWithPopup,signInWithRedirect,onAuthStateChanged,signOut} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import {getFirestore,collection,doc,getDoc,getDocs,setDoc,addDoc,updateDoc,deleteDoc,onSnapshot,query,orderBy,limit,serverTimestamp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import {firebaseConfig} from "./firebase-config.js";
-
-window.__kht=1;
+const demo=new URLSearchParams(location.search).get("demo")==="check-in";
+const firebase=demo?await import("./check-in-demo.js"):Object.assign({},...await Promise.all([
+  import("https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js"),
+  import("https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js"),
+  import("https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js"),
+]));
+const {initializeApp,getAuth,GoogleAuthProvider,signInWithPopup,signInWithRedirect,onAuthStateChanged,signOut,
+  getFirestore,collection,doc,getDoc,getDocs,setDoc,addDoc,updateDoc,deleteDoc,onSnapshot,query,orderBy,limit,serverTimestamp,runTransaction}=firebase;
+if(demo)document.querySelector("#demo-notice").hidden=false;
 const auth=getAuth(initializeApp(firebaseConfig)),db=getFirestore(auth.app);
 const $=s=>document.querySelector(s),main=$("#main");
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -11,7 +15,6 @@ let me=null,email="",unsubs=[],G=[],D={};
 const off=()=>me&&["officer","admin"].includes(me.role),adm=()=>me?.role==="admin";
 const ms=x=>x?.at?.toMillis?.()??Date.now(),dstr=x=>new Date(ms(x)).toLocaleDateString();
 const fdt=s=>s?new Date(s).toLocaleString([],{dateStyle:"medium",timeStyle:"short"}):"";
-const nowL=()=>new Date(Date.now()-new Date().getTimezoneOffset()*6e4).toISOString().slice(0,16);
 const sum=a=>a.reduce((s,x)=>s+(+x.hours||0),0),cnames=()=>(D.committees||[]).map(c=>c.name);
 const toast=m=>{const t=$("#toast");t.textContent=m;t.hidden=false;clearTimeout(toast.t);toast.t=setTimeout(()=>t.hidden=true,4500)};
 const show=id=>{["login","deny","app"].forEach(x=>$("#"+x).hidden=x!==id)};
@@ -19,7 +22,19 @@ const show=id=>{["login","deny","app"].forEach(x=>$("#"+x).hidden=x!==id)};
 /* ---------- data helpers ---------- */
 function watch(n,cb){const ex=n==="chat"?[orderBy("at","desc"),limit(150)]:[];
   return onSnapshot(query(collection(db,n),...ex),s=>{D[n]=s.docs.map(d=>({id:d.id,...d.data()}));cb()},e=>toast(e.message))}
-function need(ns,paint){unsubs.forEach(u=>u());unsubs=ns.map(n=>watch(n,()=>ns.every(x=>D[x])&&paint()))}
+function need(ns,paint,{checkInClock=false}={}){
+  unsubs.forEach(u=>u());
+  let next=Infinity;
+  const draw=()=>{
+    if(!ns.every(x=>D[x]))return;
+    paint();
+    if(checkInClock)next=(D.events||[]).reduce((soon,e)=>{
+      const t=eventStart(e);return t>Date.now()?Math.min(soon,t):soon;
+    },Infinity);
+  };
+  unsubs=ns.map(n=>watch(n,draw));
+  if(checkInClock){const timer=setInterval(()=>{if(Date.now()>=next)draw()},1000);unsubs.push(()=>clearInterval(timer))}
+}
 const add=(c,o)=>addDoc(collection(db,c),{by:email,byName:me.name,at:serverTimestamp(),...o});
 
 /* ---------- ui helpers ---------- */
@@ -35,17 +50,68 @@ function form(title,fields,save){
   d.innerHTML=`<form method="dialog"><h3>${title}</h3>${fields.map(f=>`<label>${f.l}${
     f.o?`<select name="${f.k}">${opts(f.o)}</select>`
     :f.t==="area"?`<textarea name="${f.k}" required></textarea>`
-    :`<input name="${f.k}" type="${f.t||"text"}"${f.t==="number"?' step="0.25" min="0"':""}${f.v!==undefined?` value="${esc(f.v)}"`:""}${f.r===false?"":" required"}>`}</label>`).join("")}
+    :`<input name="${f.k}" type="${f.t||"text"}"${f.t==="number"?' step="0.25" min="0"':""}${f.max!==undefined?` max="${f.max}"`:""}${f.v!==undefined?` value="${esc(f.v)}"`:""}${f.r===false?"":" required"}>`}</label>`).join("")}
     <div class="row"><button value="x" formnovalidate class="ghost">Cancel</button><button value="ok" class="btn">Save</button></div></form>`;
   d.querySelector("form").onsubmit=async e=>{
-    if(e.submitter.value!=="ok")return;
-    try{await save(Object.fromEntries(new FormData(e.target)))}catch(x){toast(x.message)}};
+    if(e.submitter?.value==="x")return;
+    e.preventDefault();
+    const button=d.querySelector('button[value="ok"]');
+    if(button.disabled)return;
+    button.disabled=true;
+    try{await save(Object.fromEntries(new FormData(e.target)));d.close()}catch(x){toast(x.message)}
+    finally{button.disabled=false}
+  };
   d.showModal();
+}
+
+/* ---------- event check-in ---------- */
+const eventStart=e=>e.startsAt?.toMillis?.()??Date.parse(e.start);
+const eventHours=e=>typeof e.serviceHours==="number"&&e.serviceHours>0?e.serviceHours:0;
+const checkInId=(id,memberEmail)=>`${id}_${memberEmail}`;
+const canCheckIn=e=>eventStart(e)<=Date.now();
+const hourLabel=n=>`${n} service hour${n===1?"":"s"}`;
+const busyEvents=new Set();
+function eventActions(e,{allowExcused=true}={}){
+  const id=checkInId(e.id,email),record=(D.attendance||[]).find(a=>a.id===id),hours=eventHours(e);
+  const credit=hours?`<small>${hourLabel(hours)} · Logged automatically at check-in</small>`:"";
+  const actions=record?.status==="Present"?`<span class="pill">Checked in</span>`
+    :busyEvents.has(id)?`<button class="ghost sm" disabled>Saving…</button>`
+    :!D.attendance?`<small>Loading attendance…</small>`
+    :!canCheckIn(e)?`<small>Check-in opens at the event start</small>`
+    :`${record?.status==="Excused"?`<span class="pill">Excused</span>`:""}${btn(`checkin|${esc(e.id)}`,"Check in","btn sm-btn")}${allowExcused&&!record?btn(`excuse|${esc(e.id)}`,"Mark excused"):""}`;
+  return `<div class="event-actions">${credit}<div class="event-controls">${actions}</div></div>`;
+}
+async function recordAttendance(eventId,status){
+  const memberEmail=email,{name,committee}=me,id=checkInId(eventId,memberEmail);
+  if(busyEvents.has(id))return;
+  busyEvents.add(id);
+  const refresh=()=>document.querySelectorAll("[data-event-actions]").forEach(el=>{
+    if(el.dataset.eventActions!==eventId)return;
+    const e=D.events?.find(e=>e.id===eventId);if(e)el.innerHTML=eventActions(e,{allowExcused:!el.hasAttribute("data-check-in-only")});
+  });
+  refresh();
+  try{
+    const result=await runTransaction(db,async tx=>{
+      const attendance=doc(db,"attendance",id);
+      const [eventSnap,attSnap]=await Promise.all([tx.get(doc(db,"events",eventId)),tx.get(attendance)]);
+      if(!eventSnap.exists())throw new Error("This event is no longer available.");
+      const e=eventSnap.data(),previous=attSnap.data();
+      if(!canCheckIn(e))throw new Error("Check-in opens at the event start.");
+      if(previous&&(previous.status==="Present"||status==="Excused"))return null;
+      const hours=status==="Present"?eventHours(e):0;
+      tx.set(attendance,{eventId,eventTitle:e.title,eventDate:e.start,email:memberEmail,name,status,by:memberEmail,at:serverTimestamp()});
+      if(hours)tx.set(doc(db,"hours",`checkin_${id}`),{eventId,project:e.title,hours,committee:committee||"",email:memberEmail,by:memberEmail,byName:name,status:"Approved",at:serverTimestamp()});
+      return {hours};
+    });
+    toast(!result?"Attendance was already recorded.":status==="Excused"?"Marked excused. No hours were logged."
+      :result.hours?`Checked in. ${hourLabel(result.hours)} added to your total.`:"Checked in.");
+  }catch(x){toast(x.code==="permission-denied"?"Check-in could not be saved. Ask an officer to check the event settings.":x.message)}
+  finally{busyEvents.delete(id);refresh()}
 }
 
 /* ---------- attendance math ---------- */
 function rate(emails){
-  const past=D.events.filter(e=>e.start<=nowL()),ids=new Set(past.map(e=>e.id)),em=new Set(emails);
+  const past=D.events.filter(canCheckIn),ids=new Set(past.map(e=>e.id)),em=new Set(emails);
   const rec=D.attendance.filter(a=>em.has(a.email)&&ids.has(a.eventId));
   const ex=rec.filter(a=>a.status==="Excused").length,pr=rec.filter(a=>a.status==="Present").length;
   const den=past.length*emails.length-ex;return den>0?Math.round(100*pr/den):100;
@@ -60,7 +126,7 @@ const feed=(col,t,s,label,fields,row,can,pre=o=>o)=>()=>{
 };
 
 V.dashboard=()=>{
-  main.innerHTML=head("Chapter Dashboard",`Welcome back, ${esc(me.name.split(" ")[0])}.`,`<button class="ghost" id="rf">⟳ Refresh Dashboard</button>`)+`<div class="stats" id="st"></div><div id="dg"></div>`;
+  main.innerHTML=head("Chapter Dashboard",`Welcome back, ${esc(me.name.split(" ")[0])}.`,`<button class="ghost" id="rf">⟳ Refresh Dashboard</button>`)+`<div id="dashboard-checkins"></div><div class="stats" id="st"></div><div id="dg"></div>`;
   $("#rf").onclick=V.dashboard;
   need(["announcements","events","tasks","hours","attendance","polls","committees"],()=>{
     const mt=D.tasks.filter(t=>t.assignee===email&&t.status!=="Completed");
@@ -68,13 +134,20 @@ V.dashboard=()=>{
     $("#st").innerHTML=stat("Service Hours",sum(D.hours.filter(h=>h.email===email&&h.status==="Approved")).toFixed(1),"Approved Total")
       +stat("Attendance Rate",rate([email])+"%","Chapter Standing")+stat("Open Tasks",mt.length,"Assigned to You")
       +stat("Active Votes",D.polls.filter(p=>p.status==="Open").length,"Ballots Open");
-    const up=D.events.filter(e=>e.start>=nowL()).sort((a,b)=>a.start>b.start?1:-1).slice(0,5);
+    const recorded=new Set(D.attendance.filter(a=>a.email===email).map(a=>a.eventId));
+    const open=D.events.filter(e=>canCheckIn(e)&&!recorded.has(e.id)).sort((a,b)=>eventStart(b)-eventStart(a));
+    $("#dashboard-checkins").innerHTML=open.length?`<section class="card dashboard-checkins" aria-labelledby="dashboard-checkins-title">
+      <div class="split"><h2 id="dashboard-checkins-title">Ready to check in</h2><a href="#attendance">View attendance</a></div>
+      <p>These events have started. Check in to record your attendance.</p>
+      ${open.slice(0,5).map(e=>`<div class="ev"><b>${esc(e.title)}</b><small>${eventMeta(e)}</small>${eventActionPanel(e,{allowExcused:false})}</div>`).join("")}
+      ${open.length>5?`<p><a href="#attendance">See ${open.length-5} more open check-ins</a></p>`:""}</section>`:"";
+    const up=D.events.filter(e=>!canCheckIn(e)).sort((a,b)=>eventStart(a)-eventStart(b)).slice(0,5);
     $("#dg").innerHTML=
       sec("Announcements Feed","View All Announcements","announcements",D.announcements.sort((a,b)=>ms(b)-ms(a)).slice(0,3).map(a=>`<div class="mini"><b>${esc(a.title)}</b> <span class="pill">${esc(a.priority)}</span><p>${esc(a.body)}</p></div>`).join("")||empty("No announcements."))
       +sec("Upcoming Events (Next 5)","View Calendar","calendar",up.map(e=>`<div class="mini"><b>${esc(e.title)}</b><p>${fdt(e.start)} ${e.location?"• "+esc(e.location):""}</p></div>`).join("")||empty("No upcoming events."))
       +sec("My Tasks","View Tasks","tasks",mt.map(t=>`<div class="mini"><b>${esc(t.title)}</b><p>${esc(t.status)} • due ${esc(t.due||"—")}</p></div>`).join("")||empty("No pending tasks assigned."))
       +sec("Committee Updates","All Committees","committees",D.committees.map(c=>`<div class="mini"><b>${esc(c.name)}</b><p>Chair: ${esc(c.chair)}</p></div>`).join("")||empty("No committees yet."));
-  });
+  },{checkInClock:true});
 };
 
 V.announcements=()=>{
@@ -100,6 +173,16 @@ V.chat=()=>{
   need(["chat"],paint);
 };
 
+const eventMeta=e=>`${fdt(e.start)}${e.location?" • "+esc(e.location):""}${e.committee&&e.committee!=="All"?" • "+esc(e.committee):""}`;
+const eventActionPanel=(e,{allowExcused=true}={})=>`<div data-event-actions="${esc(e.id)}"${allowExcused?"":" data-check-in-only"}>${eventActions(e,{allowExcused})}</div>`;
+function eventDetails(id){
+  const e=D.events?.find(e=>e.id===id);if(!e)return toast("This event is no longer available.");
+  const d=$("#dlg");
+  d.innerHTML=`<h2 id="event-title">${esc(e.title)}</h2><p><small>${eventMeta(e)}</small></p>${eventActionPanel(e)}<form method="dialog" class="row"><button class="ghost">Close</button></form>`;
+  d.setAttribute("aria-labelledby","event-title");
+  d.addEventListener("close",()=>d.removeAttribute("aria-labelledby"),{once:true});
+  d.showModal();
+}
 let cm=new Date(),cmode="month";
 V.calendar=()=>{
   main.innerHTML=head("Chapter Calendar","Meetings, service projects, deadlines, and brotherhood events.",`<div class="seg">${["month","week","agenda"].map(m=>`<button class="${m===cmode?"on":""}" data-m="${m}">${m[0].toUpperCase()+m.slice(1)}</button>`).join("")}</div>`)
@@ -108,26 +191,29 @@ V.calendar=()=>{
   document.querySelectorAll("[data-m]").forEach(b=>b.onclick=()=>{cmode=b.dataset.m;V.calendar()});
   const step=n=>{cmode==="week"?cm.setDate(cm.getDate()+7*n):cm.setMonth(cm.getMonth()+n,1);V.calendar()};
   $("#pv").onclick=()=>step(-1);$("#nx").onclick=()=>step(1);
-  if(off())$("#new").onclick=()=>form("Add event",[{k:"title",l:"Title"},{k:"start",l:"Starts",t:"datetime-local"},{k:"location",l:"Location",r:false},{k:"committee",l:"Committee",o:["All",...cnames()]}],o=>add("events",o));
-  const line=e=>`<div class="ev"><b>${esc(e.title)}</b><small>${fdt(e.start)}${e.location?" • "+esc(e.location):""}${e.committee&&e.committee!=="All"?" • "+esc(e.committee):""}</small>${off()?btn(`del|events|${e.id}`,"Delete"):""}</div>`;
-  need(["events"],()=>{
-    const ev=D.events.slice().sort((a,b)=>a.start>b.start?1:-1),y=cm.getFullYear(),m=cm.getMonth(),today=new Date().toLocaleDateString("sv");
+  if(off())$("#new").onclick=()=>form("Add event",[{k:"title",l:"Title"},{k:"start",l:"Starts",t:"datetime-local"},{k:"location",l:"Location",r:false},{k:"committee",l:"Committee",o:["All",...cnames()]},{k:"serviceHours",l:"Service hours per check-in (0 for non-service events)",t:"number",max:24,v:0}],
+    o=>add("events",{...o,startsAt:new Date(o.start),serviceHours:Number(o.serviceHours)}));
+  const line=e=>`<div class="ev"><b>${esc(e.title)}</b><small>${eventMeta(e)}</small>${eventActionPanel(e)}${off()?btn(`del|events|${esc(e.id)}`,"Delete"):""}</div>`;
+  need(["events","attendance"],()=>{
+    const ev=D.events.slice().sort((a,b)=>eventStart(a)-eventStart(b)),y=cm.getFullYear(),m=cm.getMonth(),today=new Date().toLocaleDateString("sv");
+    const modal=$("#dlg[open] [data-event-actions]");
+    if(modal){const e=ev.find(e=>e.id===modal.dataset.eventActions);modal.innerHTML=e?eventActions(e):"<small>This event is no longer available.</small>"}
     if(cmode==="month"){
       $("#ml").textContent=cm.toLocaleString([],{month:"long",year:"numeric"});
       let h=`<div class="grid">${[..."SMTWTFS"].map(d=>`<b>${d}</b>`).join("")}`+"<i></i>".repeat(new Date(y,m,1).getDay());
       for(let d=1;d<=new Date(y,m+1,0).getDate();d++){
         const k=`${y}-${String(m+1).padStart(2,"0")}-${String(d).padStart(2,"0")}`;
-        h+=`<div class="day${k===today?" today":""}"><span>${d}</span>${ev.filter(e=>e.start?.startsWith(k)).map(e=>`<em title="${esc(e.title)}">${esc(e.title)}</em>`).join("")}</div>`}
+        h+=`<div class="day${k===today?" today":""}"><span>${d}</span>${ev.filter(e=>e.start?.startsWith(k)).map(e=>`<button class="day-event" data-a="event|${esc(e.id)}" title="${esc(e.title)}">${esc(e.title)}</button>`).join("")}</div>`}
       $("#cal").innerHTML=h+"</div>";
     }else{
       let list=ev;
       if(cmode==="week"){const s=new Date(cm);s.setDate(s.getDate()-s.getDay());const e=new Date(s);e.setDate(e.getDate()+7);
         const a=s.toLocaleDateString("sv"),b=e.toLocaleDateString("sv");list=ev.filter(x=>x.start.slice(0,10)>=a&&x.start.slice(0,10)<b);
         $("#ml").textContent="Week of "+s.toLocaleDateString([],{month:"short",day:"numeric"})}
-      else{list=ev.filter(x=>x.start>=nowL());$("#ml").textContent="Upcoming";$("#pv").style.visibility=$("#nx").style.visibility="hidden"}
+      else{list=[...ev.filter(e=>!canCheckIn(e)),...ev.filter(canCheckIn).reverse()];$("#ml").textContent="Event Agenda";$("#pv").style.visibility=$("#nx").style.visibility="hidden"}
       $("#cal").innerHTML=list.map(line).join("")||empty("No events.");
     }
-  });
+  },{checkInClock:true});
 };
 
 let tf="All";
@@ -162,20 +248,15 @@ V.hours=()=>{
 };
 
 V.attendance=()=>{
-  main.innerHTML=head("Attendance","Event check-in, excused absences, and participation percentages.",`<button class="btn" id="new">Check In</button>`)
-    +`<div class="stats" id="st"></div><div class="card tw"><table><thead><tr><th>Event</th><th>Date</th><th>Member</th><th>Status</th></tr></thead><tbody id="tb"></tbody></table></div>`;
-  const lab=e=>`${e.title} (${e.start.slice(0,10)})`;
-  $("#new").onclick=()=>{
-    if(!D.events.length)return toast("No events to check in to yet.");
-    form("Check in",[{k:"ev",l:"Event",o:D.events.map(lab)},{k:"status",l:"Status",o:["Present","Excused"]}],async o=>{
-      const e=D.events.find(x=>lab(x)===o.ev);
-      await setDoc(doc(db,"attendance",`${e.id}_${email}`),{eventId:e.id,eventTitle:e.title,eventDate:e.start,email,name:me.name,status:o.status,by:email,at:serverTimestamp()});
-    })};
+  main.innerHTML=head("Attendance","Check in to events and view your chapter’s attendance.",`<a class="ghost" href="#calendar">View calendar</a>`)
+    +`<div class="stats" id="st"></div><section class="card" aria-labelledby="checkins-title"><h2 id="checkins-title">Event check-in</h2><div id="checkins"><p class="empty">Loading events…</p></div></section><div class="card tw"><table><thead><tr><th>Event</th><th>Date</th><th>Member</th><th>Status</th></tr></thead><tbody id="tb"></tbody></table></div>`;
   need(["attendance","events","roster"],()=>{
     const act=D.roster.filter(r=>r.status==="active");
     $("#st").innerHTML=stat("Personal %",rate([email])+"%")+stat("Committee %",rate(act.filter(r=>me.committee&&r.committee===me.committee).map(r=>r.id))+"%")+stat("Chapter %",rate(act.map(r=>r.id))+"%");
+    $("#checkins").innerHTML=D.events.filter(canCheckIn).sort((a,b)=>eventStart(b)-eventStart(a))
+      .map(e=>`<div class="ev"><b>${esc(e.title)}</b><small>${eventMeta(e)}</small>${eventActionPanel(e)}</div>`).join("")||empty("No events are open for check-in. Check the calendar for upcoming events.");
     $("#tb").innerHTML=D.attendance.sort((a,b)=>a.eventDate<b.eventDate?1:-1).map(a=>`<tr><td>${esc(a.eventTitle)}</td><td>${esc((a.eventDate||"").slice(0,10))}</td><td>${esc(a.name)}</td><td><span class="pill">${esc(a.status)}</span></td></tr>`).join("")||`<tr><td colspan="4">${empty("No check-ins yet.")}</td></tr>`;
-  });
+  },{checkInClock:true});
 };
 
 async function fill(p){
@@ -243,7 +324,9 @@ V.profile=()=>{
 async function act(b){
   const [a,c,i,f,v]=b.dataset.a.split("|"),val=b.tagName==="SELECT"?b.value:v;
   try{
-    if(a==="del"){if(confirm("Delete this item?"))await deleteDoc(doc(db,c,i))}
+    if(a==="event")eventDetails(c);
+    else if(a==="checkin"||a==="excuse")await recordAttendance(c,a==="checkin"?"Present":"Excused");
+    else if(a==="del"){if(confirm("Delete this item?"))await deleteDoc(doc(db,c,i))}
     else if(a==="set")await updateDoc(doc(db,c,i),{[f]:val});
     else if(a==="vote"){await setDoc(doc(db,"polls",c,"ballots",email),{choice:+i,email,at:serverTimestamp()});fill(D.polls.find(p=>p.id===c))}
     else if(a==="approve"){const q=D.accessRequests.find(x=>x.id===c);
@@ -284,7 +367,7 @@ async function deny(u){
   if(!pending)$("#req").onclick=async()=>{try{await setDoc(doc(db,"accessRequests",email),{name:u.displayName||email,at:serverTimestamp()});deny(u)}catch(x){toast(x.message)}};
 }
 
-const notSet=firebaseConfig.apiKey.startsWith("PASTE");
+const notSet=!demo&&firebaseConfig.apiKey.startsWith("PASTE");
 $("#gsign").onclick=async()=>{
   if(notSet)return toast("Add your Firebase settings to firebase-config.js first.");
   if(location.protocol==="file:")return toast("Open the GitHub Pages link, not the file. Google sign-in needs https.");

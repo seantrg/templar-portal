@@ -56,17 +56,55 @@ service cloud.firestore {
       allow update: if officer() || (member() && resource.data.assignee == em()
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']));
     }
+    function eventPath(eventId) {
+      return /databases/$(db)/documents/events/$(eventId);
+    }
+    function eventStarted(event) {
+      // Older events do not have a Firestore timestamp.
+      return !('startsAt' in event) || (event.startsAt is timestamp && event.startsAt <= request.time);
+    }
+    function isService(event) { return event.get('serviceHours', 0) > 0; }
+    function matchingCheckIn(i, eventId) {
+      let a = getAfter(/databases/$(db)/documents/attendance/$(i)).data;
+      return a.eventId == eventId && a.email == em() && a.status == 'Present' && a.at == request.time;
+    }
+    function matchingHours(i, eventId) {
+      let h = getAfter(/databases/$(db)/documents/hours/$(i)).data;
+      return h.eventId == eventId && h.email == em() && h.status == 'Approved' && h.at == request.time;
+    }
+    function validServiceHours(i, h) {
+      let aId = h.eventId + '_' + em();
+      let event = get(eventPath(h.eventId)).data;
+      return i == 'checkin_' + aId && eventStarted(event) && event.startsAt is timestamp
+        && isService(event) && h.project == event.title && h.hours == event.serviceHours && h.hours <= 24
+        && h.at == request.time && matchingCheckIn(aId, h.eventId);
+    }
+    function validAttendance(i, a) {
+      let event = get(eventPath(a.eventId)).data;
+      let hId = 'checkin_' + i;
+      return i == a.eventId + '_' + em() && a.email == em() && a.by == em()
+        && a.keys().hasOnly(['eventId', 'eventTitle', 'eventDate', 'email', 'name', 'status', 'by', 'at'])
+        && a.eventTitle == event.title && a.eventDate == event.start
+        && a.name is string && a.at == request.time && eventStarted(event)
+        && (a.status == 'Excused' || (a.status == 'Present'
+          && (!isService(event) || matchingHours(hId, a.eventId))));
+    }
     match /hours/{i} {
       allow read: if member();
       allow create: if member() && mine() && request.resource.data.email == em()
-        && request.resource.data.status == 'Pending';
+        && (('eventId' in request.resource.data && request.resource.data.status == 'Approved'
+              && validServiceHours(i, request.resource.data))
+          || (!('eventId' in request.resource.data) && request.resource.data.status == 'Pending'
+              && !i.matches('checkin_.*')));
       allow update, delete: if officer();
     }
     match /attendance/{i} {
       allow read: if member();
-      allow create: if member() && request.resource.data.email == em()
-        && i == request.resource.data.eventId + '_' + em();
-      allow update, delete: if officer();
+      allow create: if member() && validAttendance(i, request.resource.data);
+      allow update: if officer() || (member() && resource.data.email == em()
+        && resource.data.status == 'Excused' && request.resource.data.status == 'Present'
+        && validAttendance(i, request.resource.data));
+      allow delete: if officer();
     }
   }
 }
