@@ -19,6 +19,7 @@ const TIME_ZONE = process.env.TIME_ZONE || "America/New_York";
 const SENDER_NAME = process.env.BREVO_SENDER_NAME || "Knight of the Holy Temple";
 const SENDER_EMAIL = process.env.BREVO_SENDER || "";
 const DRY = process.env.DRY_RUN === "1";
+const TEST_EMAIL = process.env.TEST_EMAIL || "";
 const REMIND_MINUTES = Number(process.env.REMIND_MINUTES || 60);
 const LOOKBACK_HOURS = 24;
 const MAX_RECIPIENTS = 200;
@@ -149,7 +150,8 @@ async function sendEmail({ to, name, announcements, reminders }) {
     log("[dry run] email:", digestSubject({ announcements, reminders }), "->", to);
     return;
   }
-  if (!SENDER_EMAIL) return log("BREVO_SENDER is not set — email skipped.");
+  if (!process.env.BREVO_API_KEY) throw new Error("BREVO_API_KEY is not set");
+  if (!SENDER_EMAIL) throw new Error("BREVO_SENDER is not set");
   const response = await fetch("https://api.brevo.com/v3/smtp/email", {
     method: "POST",
     headers: { "api-key": process.env.BREVO_API_KEY, "content-type": "application/json", accept: "application/json" },
@@ -170,13 +172,31 @@ async function main() {
     log("FIREBASE_SERVICE_ACCOUNT is not set, so there is nothing to send. Follow the readme's notification setup.");
     return;
   }
-  if (!process.env.BREVO_API_KEY) log("BREVO_API_KEY is not set — push only, no email.");
 
   const { initializeApp, cert } = await import("firebase-admin/app");
   const { getFirestore, FieldValue } = await import("firebase-admin/firestore");
   initializeApp({ credential: cert(JSON.parse(raw)) });
   const db = getFirestore();
   const now = Date.now();
+
+  if (TEST_EMAIL) {
+    log(`test mode: sending one email to ${TEST_EMAIL}. No Firestore reads or writes.`);
+    try {
+      await sendEmail({
+        to: TEST_EMAIL,
+        name: "Test member",
+        announcements: [
+          { title: "Test announcement", body: "If this arrived, Brevo is set up correctly.", byName: SENDER_NAME },
+        ],
+        reminders: [],
+      });
+      log("test email: accepted by Brevo. Check the inbox and the spam folder.");
+    } catch (error) {
+      log("test email FAILED -", error.message);
+      process.exitCode = 1;
+    }
+    return;
+  }
 
   const [roster, tokens, anns, events] = await Promise.all([
     db.collection("roster").where("status", "==", "active").get(),
@@ -211,9 +231,19 @@ async function main() {
   log(`push: ${push.sent} delivered, ${push.stale.length} stale token(s)`);
   for (const id of push.stale) await db.collection("pushSubs").doc(id).delete();
 
+  const emailReady = Boolean(process.env.BREVO_API_KEY && SENDER_EMAIL);
+  if (!emailReady) {
+    log("email: skipped. Add the BREVO_API_KEY and BREVO_SENDER repository secrets to turn it on (see the readme).");
+    if (members.length)
+      log("email: off, so these items get marked as sent anyway to avoid repeating push; clear notifiedAt/remindedAt in Firestore to replay them by email later.");
+  } else {
+    log(`email: sending to ${members.length} active member(s) via Brevo.`);
+  }
+
   let emailed = 0;
   let failures = 0;
-  for (const member of members) {
+  const failed = new Set();
+  for (const member of emailReady ? members : []) {
     if (member.notify === false || !member.email) continue;
     const mine = item => String(item.by || "").toLowerCase() === member.email;
     const theirs = announcements.filter(a => !mine(a));
@@ -228,20 +258,26 @@ async function main() {
       emailed++;
     } catch (error) {
       failures++;
+      for (const a of theirs) failed.add(`a:${a.id}`);
+      for (const e of theirReminders) failed.add(`e:${e.id}`);
       log("email failed for", member.email, "-", error.message);
     }
   }
-  log(`email: ${emailed} sent, ${failures} failed`);
+  if (emailReady) log(`email: ${emailed} sent, ${failures} failed`);
 
   if (DRY) return log("[dry run] markers not written.");
+  const annsToMark = announcements.filter(a => !failed.has(`a:${a.id}`));
+  const remsToMark = reminders.filter(e => !failed.has(`e:${e.id}`));
+  if (failed.size) log(`${failed.size} item(s) keep their marker unset so the next run retries them.`);
+  if (!annsToMark.length && !remsToMark.length) return log("nothing marked.");
   const batch = db.batch();
-  for (const a of announcements) batch.update(db.collection("announcements").doc(a.id), { notifiedAt: FieldValue.serverTimestamp() });
-  for (const e of reminders) batch.update(db.collection("events").doc(e.id), { remindedAt: FieldValue.serverTimestamp() });
+  for (const a of annsToMark) batch.update(db.collection("announcements").doc(a.id), { notifiedAt: FieldValue.serverTimestamp() });
+  for (const e of remsToMark) batch.update(db.collection("events").doc(e.id), { remindedAt: FieldValue.serverTimestamp() });
   await batch.commit();
-  log("marked", announcements.length, "announcement(s) and", reminders.length, "reminder(s) as sent.");
+  log("marked", annsToMark.length, "announcement(s) and", remsToMark.length, "reminder(s) as sent.");
 }
 
-function selfTest() {
+async function selfTest() {
   const assert = (ok, label) => {
     console.log(ok ? "ok  " : "FAIL", label);
     if (!ok) process.exitCode = 1;
@@ -267,6 +303,37 @@ function selfTest() {
   assert(digestSubject({ announcements: [anns[0]], reminders: [] }) === "Announcement: Retreat", "single announcement subject");
   assert(digestSubject({ announcements: anns.slice(0, 2), reminders: [] }).includes("2 chapter updates"), "digest subject for several items");
   assert(digestText({ name: "Alex", announcements: [anns[0]], reminders: [] }).includes("Open the portal"), "plain-text alternative is present");
+
+  // Brevo request shape and error reporting, with fetch stubbed so nothing is sent.
+  if (SENDER_EMAIL && !DRY) {
+    const realFetch = globalThis.fetch;
+    const calls = [];
+    try {
+      globalThis.fetch = async (url, options) => {
+        calls.push({ url, options });
+        return new Response(JSON.stringify({ messageId: "self-test" }), { status: 201 });
+      };
+      await sendEmail({ to: "member@example.com", name: "Alex", announcements: [anns[0]], reminders: [] });
+      const body = JSON.parse(calls[0].options.body);
+      assert(calls[0].url === "https://api.brevo.com/v3/smtp/email", "email goes to the Brevo endpoint");
+      assert(calls[0].options.headers["api-key"] === process.env.BREVO_API_KEY, "email sends the api-key header");
+      assert(body.sender.email === SENDER_EMAIL && body.to[0].email === "member@example.com", "email payload has a sender and one recipient");
+      assert(body.subject === "Announcement: Retreat" && body.htmlContent.includes("Retreat"), "email payload carries the digest");
+
+      globalThis.fetch = async () => new Response('{"code":"unauthorized"}', { status: 401 });
+      let message = "";
+      try {
+        await sendEmail({ to: "member@example.com", announcements: [anns[0]], reminders: [] });
+      } catch (error) {
+        message = error.message;
+      }
+      assert(/Brevo 401/.test(message), "a Brevo rejection shows the status in the log");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  } else {
+    console.log("skip  email checks (set BREVO_SENDER to include them)");
+  }
   console.log("self-test complete");
 }
 

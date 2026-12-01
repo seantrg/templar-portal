@@ -52,14 +52,33 @@ Both channels are free and need no server. The static site cannot send anything 
 - **Push:** one notification per new announcement, and one when an event starts within the next hour. Tapping it opens the portal at that page. No message is sent for a member's own posts.
 - **Email:** one email per run, combining everything new for that member, with plain-text alternative and HTML escaping. Members who turn email off in **Settings** are skipped. If Brevo's daily allowance runs out, the job logs the failure and does not mark the item as sent, so the next run tries again.
 
-### Limits and caveats
+### If emails do not arrive
+
+Push working but email not is almost always a Brevo setting, not the portal. Get Brevo's own answer in the log:
+
+1. **Actions → Chapter notifications → Run workflow**, put your own address in **test_email**, run it.
+2. Open the run and read the last step. It either says `test email: accepted by Brevo. Check the inbox and the spam folder.` or `test email FAILED - Brevo <status>: …` with Brevo's message.
+3. Fix what the message says:
+
+| Log says | Meaning | Fix |
+| --- | --- | --- |
+| `email: skipped. Add the BREVO_API_KEY …` | A secret is missing or named differently | Re-add both repository secrets, exactly `BREVO_API_KEY` and `BREVO_SENDER` |
+| `Brevo 401` | API key wrong, revoked or has a trailing space/newline | Create a new key under **SMTP & API → API keys** and replace the secret |
+| `Brevo 400` mentioning `sender` | The `BREVO_SENDER` address is not a verified sender | Verify it under **Senders, Domains & IPs → Senders** (6-digit code by email) |
+| `Brevo 403` | The account is not allowed to send, or the key lacks transactional permission | Check the API key's permissions, or the Brevo account's status banner |
+| `Test email: accepted` but nothing in the inbox | Delivered but filtered | Look in spam, and in Brevo **Transactional → Logs** for the real delivery event |
+
+A test run never touches Firestore, so it is safe to repeat. If Brevo accepts mail but members get nothing, they are either marked inactive, have email turned off in **Settings**, or the item was already marked as sent by an earlier run — see below.
+
+Only items whose emails all went out are marked as sent, so a Brevo outage or a bad key retries on the next run. If the secrets were missing when an announcement was first sent by push, that item is already marked: clear `notifiedAt` (announcements) or `remindedAt` (events) in **Firestore → Data** and the next run emails it. Your own posts are never emailed to you.
+
 
 - **iPhone/iPad:** Safari only delivers web push to apps installed on the home screen. The portal ships `manifest.webmanifest` and the `icon-*.png` icons for this: use **Share → Add to Home Screen**, then enable push from **Settings** inside the installed app.
 - **Delay:** there is no webhook, so the job only notices a new announcement on its next poll — normally within ~5 minutes, but GitHub delays or drops scheduled runs under load, so treat it as "within a few minutes" and never as instant. A freshly added schedule can also take a while to start; the **Run workflow** button in the Actions tab sends immediately. Note that the person who posts an announcement never receives their own notification. `REMIND_MINUTES` (default 60) controls how far ahead a reminder fires; `TIME_ZONE` (default `America/New_York`) controls how times are written in emails — both are set in `.github/workflows/notify.yml`.
 - **Scheduled workflows can be paused** by GitHub after 60 days without repository activity; run the workflow manually or push any commit to resume.
 - **300 emails/day** is the Brevo free cap, so a chapter of ~20 members can handle many announcements per day. Nothing can bill you: Brevo, FCM and Actions are all on free tiers with no card on file.
 
-`node scripts/notify.mjs --self-test` checks the reminder window, announcement filtering, subject lines and HTML escaping without credentials or network.
+`BREVO_SENDER=you@example.com node scripts/notify.mjs --self-test` checks the reminder window, announcement filtering, subject lines, HTML escaping and — because a sender is set — the exact Brevo request and its error handling, all with the network stubbed out.
 
 ## Admin panel
 

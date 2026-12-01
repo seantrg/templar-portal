@@ -10,6 +10,11 @@ on:
     # queued at the top of the hour, when every cron in the world fires.
     - cron: "2,7,12,17,22,27,32,37,42,47,52,57 * * * *"
   workflow_dispatch:
+    inputs:
+      test_email:
+        description: "Send one test email to this address, then stop (leave empty for a normal run)"
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -33,6 +38,7 @@ jobs:
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           BREVO_API_KEY: ${{ secrets.BREVO_API_KEY }}
           BREVO_SENDER: ${{ secrets.BREVO_SENDER }}
+          TEST_EMAIL: ${{ github.event.inputs.test_email }}
           APP_URL: https://seantrg.github.io/templar-portal/
           TIME_ZONE: America/New_York
         run: node scripts/notify.mjs
