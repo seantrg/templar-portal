@@ -449,6 +449,7 @@ V.settings=()=>{
         :perm==="denied"?`<p class="note">Notifications are blocked for this site. Allow them in your browser's site settings, then reload this page.</p>`
         :`<div class="acts"><button class="ghost" id="pu">${pushState?"Turn off on this device":"Enable on this device"}</button><span class="pill">${pushState?"On":"Off"}</span></div><p class="note">On iPhone, add the portal to your home screen first: Safari only delivers web push to installed apps.</p>`))
     +card(`<h3>Email notifications</h3><label class="chk"><input type="checkbox" id="nt"${me.notify!==false?" checked":""}> Email me announcements and event reminders</label><p class="note">Sent by the chapter's notification job, so no member sees another's address.</p>`)
+    +card(`<h3>Help &amp; feedback</h3><p class="note">Something broken, or an idea for the portal? Send a report to whoever maintains it — it goes to a private form, not to the chapter chat.</p><div class="acts"><a class="ghost" href="https://forms.gle/pCiqfvAxJLsv77m17" target="_blank" rel="noopener noreferrer">Report a bug</a></div>`)
     +card(`<h3>Account</h3><p><b>${esc(me.name)}</b><br><small>${esc(email)} • ${esc(me.role||"member")}</small></p><div class="acts"><a class="ghost" href="#profile">Edit profile</a><button class="ghost" id="so2">Sign out</button></div>`);
   $("#thm").querySelectorAll("[data-thm]").forEach(b=>b.onclick=async()=>{
     const p=b.dataset.thm,text=b.textContent;
