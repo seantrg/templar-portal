@@ -1,10 +1,14 @@
 name: Chapter notifications
 
 # Free scheduler: GitHub Actions is free for public repositories, so the static
-# portal needs no server. Runs every 10 minutes plus a manual button.
+# portal needs no server. Polls every 5 minutes (GitHub's floor) plus a manual
+# button. GitHub has no timing guarantee: runs can lag or be dropped, so this is
+# "within a few minutes", never instant.
 on:
   schedule:
-    - cron: "*/10 * * * *"
+    # Every 5 minutes, offset off minute 0: GitHub delays or drops scheduled runs
+    # queued at the top of the hour, when every cron in the world fires.
+    - cron: "2,7,12,17,22,27,32,37,42,47,52,57 * * * *"
   workflow_dispatch:
 
 permissions:

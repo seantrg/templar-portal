@@ -29,7 +29,7 @@ The free plan gives 25 monthly credits, where 1 credit is about 1 GB of storage,
 
 ## Notifications (push and email), all free
 
-Both channels are free and need no server. The static site cannot send anything by itself, so a scheduled **GitHub Actions** job does it (free for public repositories): it runs every 10 minutes, finds new announcements and events starting within the next hour, sends them, and marks each document (`notifiedAt`, `remindedAt`) so nothing is sent twice.
+Both channels are free and need no server. The static site cannot send anything by itself, so a scheduled **GitHub Actions** job does it (free for public repositories): it polls every 5 minutes, finds new announcements and events starting within the next hour, sends them, and marks each document (`notifiedAt`, `remindedAt`) so nothing is sent twice.
 
 | Piece | Service | Cost |
 | --- | --- | --- |
@@ -55,7 +55,7 @@ Both channels are free and need no server. The static site cannot send anything 
 ### Limits and caveats
 
 - **iPhone/iPad:** Safari only delivers web push to apps installed on the home screen. The portal ships `manifest.webmanifest` and the `icon-*.png` icons for this: use **Share → Add to Home Screen**, then enable push from **Settings** inside the installed app.
-- **Delay:** reminders and emails can be up to ~10 minutes late because GitHub's scheduler is not real-time. `REMIND_MINUTES` (default 60) controls how far ahead a reminder fires; `TIME_ZONE` (default `America/New_York`) controls how times are written in emails — both are set in `.github/workflows/notify.yml`.
+- **Delay:** there is no webhook, so the job only notices a new announcement on its next poll — normally within ~5 minutes, but GitHub delays or drops scheduled runs under load, so treat it as "within a few minutes" and never as instant. A freshly added schedule can also take a while to start; the **Run workflow** button in the Actions tab sends immediately. Note that the person who posts an announcement never receives their own notification. `REMIND_MINUTES` (default 60) controls how far ahead a reminder fires; `TIME_ZONE` (default `America/New_York`) controls how times are written in emails — both are set in `.github/workflows/notify.yml`.
 - **Scheduled workflows can be paused** by GitHub after 60 days without repository activity; run the workflow manually or push any commit to resume.
 - **300 emails/day** is the Brevo free cap, so a chapter of ~20 members can handle many announcements per day. Nothing can bill you: Brevo, FCM and Actions are all on free tiers with no card on file.
 
