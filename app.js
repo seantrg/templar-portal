@@ -443,7 +443,7 @@ V.settings=()=>{
   const pushState=pushOn();
   main.innerHTML=head("Settings","Appearance, notifications, and account options.")
     +card(`<h3>Appearance</h3><p class="note">Saved to your account, so it follows you to any device. System follows your device's light or dark setting.</p><div class="seg" id="thm" role="group" aria-label="Theme">${THEMES.map(([v,l])=>`<button class="${pref===v?"on":""}" data-thm="${v}" aria-pressed="${pref===v}">${l}</button>`).join("")}</div>`)
-    +card(`<h3>Push notifications</h3><p class="note">Free alerts in this browser for new announcements and events starting soon.</p>`
+    +card(`  <h3>Push notifications</h3><p class="note">Free alerts in this browser for new chat messages, announcements, and events starting soon.</p>`
       +(!pushConfig.vapidKey?`<p class="note">Not configured yet — add a free Firebase web push key (<code>vapidKey</code>) to <code>firebase-config.js</code> and reload. See the readme.</p>`
         :!pushSupported()?`<p class="note">This browser cannot receive web push; it needs HTTPS, service workers, and notifications.</p>`
         :perm==="denied"?`<p class="note">Notifications are blocked for this site. Allow them in your browser's site settings, then reload this page.</p>`

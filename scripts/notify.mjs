@@ -7,8 +7,8 @@
  *   - push  -> Firebase Cloud Messaging, a no-cost Firebase product
  *   - email -> Brevo free plan (300 sends/day, verified sender, no card)
  *
- * It sends new announcements and "starting soon" reminders once each, marking
- * the document so a later run does not repeat it.
+ * It sends new chat messages, new announcements and "starting soon" reminders
+ * once each, marking what it sent so a later run does not repeat it.
  *
  * Usage: node scripts/notify.mjs            (real run, from the workflow)
  *        node scripts/notify.mjs --self-test (no network, no credentials)
@@ -38,6 +38,9 @@ const DRY = process.env.DRY_RUN === "1";
 const TEST_EMAIL = process.env.TEST_EMAIL || "";
 const REMIND_MINUTES = Number(process.env.REMIND_MINUTES || 60);
 const LOOKBACK_HOURS = 24;
+/** Chat is pushed message by message, so only what is still fresh is worth it. */
+const CHAT_MAX_AGE_MINUTES = Number(process.env.CHAT_MAX_AGE_MINUTES || 60);
+const CHAT_LIMIT = 25;
 const MAX_RECIPIENTS = 200;
 
 const log = (...parts) => console.log(new Date().toISOString(), ...parts);
@@ -80,6 +83,28 @@ function freshAnnouncements(announcements, now = Date.now(), hours = LOOKBACK_HO
     const posted = toDate(item.at);
     return !posted || now - posted.getTime() <= hours * 3600000;
   });
+}
+
+/**
+ * Chat messages after the cursor that are still young enough to matter. The
+ * cursor is a Date, or null on the very first run, which only records a
+ * starting point so deploying this never replays a chapter's history.
+ */
+function freshChat(messages, from, now = Date.now(), maxAgeMinutes = CHAT_MAX_AGE_MINUTES) {
+  if (!from) return [];
+  return messages.filter(message => {
+    const at = toDate(message.at);
+    if (!at || at.getTime() <= from.getTime()) return false;
+    if (!String(message.text || "").trim() && !message.media) return false;
+    return now - at.getTime() <= maxAgeMinutes * 60000;
+  });
+}
+
+/** One line of a chat message, short enough for a notification. */
+function chatBody(message) {
+  const text = String(message.text || "").trim().replace(/\s+/g, " ");
+  if (text) return text.replace(/https?:\/\/\S+/gi, "🔗").slice(0, 140);
+  return message.media?.kind === "video" ? "Sent a video" : "Sent a photo";
 }
 
 function digestSubject({ announcements, reminders }) {
@@ -132,24 +157,48 @@ function digestText({ name, announcements, reminders }) {
 
 const siteUrl = hash => `${APP_URL}#${hash}`;
 
-async function sendPush(messages, tokens) {
-  if (!tokens.length) return { sent: 0, stale: [] };
+/**
+ * The devices that should get one message: never the devices of the member who
+ * posted it.
+ */
+function targetsFor(message, devices) {
+  const author = String(message.by || "").trim().toLowerCase();
+  return devices
+    .filter(device => !author || String(device.email || "").trim().toLowerCase() !== author)
+    .map(device => device.id);
+}
+
+/**
+ * The FCM payload. The urgency is what matters on Android: Chrome holds
+ * normal-priority pushes back while the phone is dozing (screen off, unplugged),
+ * which is why an alert posted in the afternoon only appeared when Chrome was
+ * opened. High urgency wakes the device and delivers it straight away.
+ */
+function pushPayload(message, tokens) {
+  return {
+    tokens,
+    notification: { title: message.title, body: message.body },
+    data: { url: message.url, tag: message.tag },
+    android: { priority: "high", ttl: 3600000 },
+    webpush: { headers: { Urgency: "high", TTL: "3600" }, fcmOptions: { link: message.url } },
+  };
+}
+
+async function sendPush(messages, devices) {
+  if (!devices.length || !messages.length) return { sent: 0, stale: [] };
   if (DRY) {
-    for (const message of messages) log("[dry run] push:", message.title, "->", tokens.length, "devices");
+    for (const message of messages)
+      log("[dry run] push:", message.title, "->", targetsFor(message, devices).length, "device(s)");
     return { sent: 0, stale: [] };
   }
   const { getMessaging } = await import("firebase-admin/messaging");
   let sent = 0;
   const stale = [];
   for (const message of messages) {
+    const tokens = targetsFor(message, devices);
     for (let i = 0; i < tokens.length; i += 500) {
       const chunk = tokens.slice(i, i + 500);
-      const result = await getMessaging().sendEachForMulticast({
-        tokens: chunk,
-        notification: { title: message.title, body: message.body },
-        data: { url: message.url, tag: message.tag },
-        webpush: { fcmOptions: { link: message.url } },
-      });
+      const result = await getMessaging().sendEachForMulticast(pushPayload(message, chunk));
       sent += result.successCount;
       result.responses.forEach((response, index) => {
         if (response.success) return;
@@ -218,21 +267,39 @@ async function main() {
     return;
   }
 
-  const [roster, tokens, anns, events] = await Promise.all([
+  // Chat is tracked with a cursor rather than a marker on each message: a
+  // message can be deleted by its author at any moment, and a marker written to
+  // an already-deleted document would fail the whole batch.
+  const chatCursor = db.collection("meta").doc("notify");
+  const chatCursorSnap = await chatCursor.get();
+  const chatFrom = chatCursorSnap.exists ? toDate(chatCursorSnap.get("chatAt")) : null;
+
+  const [roster, tokens, anns, events, chat] = await Promise.all([
     db.collection("roster").where("status", "==", "active").get(),
     db.collection("pushSubs").get(),
     db.collection("announcements").orderBy("at", "desc").limit(10).get(),
     db.collection("events").where("startsAt", "<=", new Date(now + REMIND_MINUTES * 60000)).get(),
+    db.collection("chat").orderBy("at", "desc").limit(CHAT_LIMIT).get(),
   ]);
 
   const members = roster.docs.map(d => ({ email: d.id, ...d.data() })).filter(m => String(m.email || "").includes("@"));
-  const tokenIds = tokens.docs.map(d => d.id);
+  const devices = tokens.docs.map(d => ({ id: d.id, email: d.data().email }));
   const announcements = freshAnnouncements(anns.docs.map(d => ({ id: d.id, ...d.data() })), now);
   const reminders = dueReminders(events.docs.map(d => ({ id: d.id, ...d.data() })), now);
+  const recentChat = chat.docs.map(d => ({ id: d.id, ...d.data() }));
+  const chatMessages = freshChat(recentChat, chatFrom, now);
 
-  if (!announcements.length && !reminders.length) return log("nothing to send.");
+  if (!announcements.length && !reminders.length && !chatMessages.length) return log("nothing to send.");
 
   const messages = [
+    // Oldest first, so the newest notification is the one left on top.
+    ...chatMessages.slice().reverse().map(m => ({
+      title: `New message from ${m.byName || "a member"}`,
+      body: chatBody(m),
+      tag: `chat-${m.id}`,
+      url: siteUrl("chat"),
+      by: m.by,
+    })),
     ...announcements.map(a => ({
       title: `New announcement: ${a.title}`,
       body: String(a.body || "").slice(0, 140),
@@ -247,8 +314,11 @@ async function main() {
     })),
   ];
 
-  const push = await sendPush(messages, tokenIds);
-  log(`push: ${push.sent} delivered, ${push.stale.length} stale token(s)`);
+  const push = await sendPush(messages, devices);
+  log(
+    `push: ${push.sent} delivered, ${push.stale.length} stale token(s) ` +
+      `(${chatMessages.length} chat message(s), ${announcements.length} announcement(s), ${reminders.length} reminder(s))`
+  );
   for (const id of push.stale) await db.collection("pushSubs").doc(id).delete();
 
   const emailReady = Boolean(process.env.BREVO_API_KEY && SENDER_EMAIL);
@@ -286,10 +356,20 @@ async function main() {
   if (emailReady) log(`email: ${emailed} sent, ${failures} failed`);
 
   if (DRY) return log("[dry run] markers not written.");
+
+  // Remember how far chat has been notified, so no message is pushed twice.
+  const newestChatAt = recentChat.reduce((newest, message) => {
+    const at = toDate(message.at);
+    return at && (!newest || at.getTime() > newest.getTime()) ? at : newest;
+  }, null);
+  const movedCursor = Boolean(newestChatAt && (!chatFrom || newestChatAt.getTime() > chatFrom.getTime()));
+  if (movedCursor) await chatCursor.set({ chatAt: newestChatAt }, { merge: true });
+
   const annsToMark = announcements.filter(a => !failed.has(`a:${a.id}`));
   const remsToMark = reminders.filter(e => !failed.has(`e:${e.id}`));
   if (failed.size) log(`${failed.size} item(s) keep their marker unset so the next run retries them.`);
-  if (!annsToMark.length && !remsToMark.length) return log("nothing marked.");
+  if (!annsToMark.length && !remsToMark.length)
+    return log(movedCursor ? "chat cursor advanced; nothing else to mark." : "nothing marked.");
   const batch = db.batch();
   for (const a of annsToMark) batch.update(db.collection("announcements").doc(a.id), { notifiedAt: FieldValue.serverTimestamp() });
   for (const e of remsToMark) batch.update(db.collection("events").doc(e.id), { remindedAt: FieldValue.serverTimestamp() });
@@ -360,6 +440,35 @@ async function selfTest() {
   } else {
     console.log("skip  email checks (set BREVO_SENDER to include them)");
   }
+  // Chat: one push per message, never older than the freshness window, never to
+  // the author's own devices, and sent with the urgency Android needs.
+  const cursor = new Date(now - 10 * 60000);
+  const chatDocs = [
+    { id: "new", by: "alex@example.com", byName: "Alex", text: "Chapter is at 7", at: new Date(now - 60000).toISOString() },
+    { id: "old", by: "alex@example.com", byName: "Alex", text: "Yesterday", at: new Date(now - 40 * 60000).toISOString() },
+    { id: "media", by: "sam@example.com", byName: "Sam", media: { kind: "video" }, at: new Date(now - 120000).toISOString() },
+    { id: "empty", by: "sam@example.com", byName: "Sam", at: new Date(now - 120000).toISOString() },
+  ];
+  assert(freshChat(chatDocs, cursor, now).map(m => m.id).join() === "new,media", "only new chat messages are pushed");
+  assert(freshChat(chatDocs, null, now).length === 0, "a first run only sets the chat cursor and repeats no history");
+  assert(chatBody(chatDocs[0]) === "Chapter is at 7", "a chat push carries the message text");
+  assert(chatBody(chatDocs[2]) === "Sent a video", "a media-only chat push says what was sent");
+  assert(chatBody(chatDocs[0]).length <= 140, "a long chat message is shortened for the notification");
+
+  const devices = [{ id: "t1", email: "alex@example.com" }, { id: "t2", email: "sam@example.com" }];
+  assert(targetsFor({ by: "alex@example.com" }, devices).join() === "t2", "the author's own device is left out");
+  assert(targetsFor({}, devices).length === 2, "a message without an author goes to every device");
+
+  const payload = pushPayload({ title: "T", body: "B", url: "https://example.com/#chat", tag: "chat-1" }, ["t1"]);
+  assert(
+    payload.android.priority === "high" && payload.webpush.headers.Urgency === "high",
+    "push asks for high urgency so Android does not defer it until Chrome opens"
+  );
+  assert(
+    payload.data.url === "https://example.com/#chat" && payload.data.tag === "chat-1",
+    "push data carries the tap-through URL and tag as strings"
+  );
+
   console.log("self-test complete");
 }
 

@@ -5,7 +5,7 @@
 **Preferences → Settings** holds appearance and account options:
 
 - **Theme** — System, Light or Dark. System follows the device's light/dark setting and updates when it changes. The choice is saved on the member's roster document (`theme` field), so it follows them to any device. A `localStorage` copy (key `kht-theme`) is only a cache so the page paints the right theme before Firestore answers and avoids a flash.
-- **Push notifications** — per device. The button requests browser permission, registers `firebase-messaging-sw.js`, and stores the FCM token in the `pushSubs` collection. Signing out removes the device's subscription.
+- **Push notifications** — per device. The button requests browser permission, registers `firebase-messaging-sw.js`, and stores the FCM token in the `pushSubs` collection. Alerts cover new chat messages, new announcements and events starting soon. Signing out removes the device's subscription.
 - **Email notifications** — the same `notify` preference shown on the profile, saved to the member's roster document. The notification job only emails members where `notify` is not `false`.
 - **Help & feedback** — **Report a bug** opens the chapter's Google Form (<https://forms.gle/pCiqfvAxJLsv77m17>) in a new tab, so a report does not interrupt what the member was doing.
 - **Account** — shortcuts to edit your profile or sign out.
@@ -30,7 +30,7 @@ The free plan gives 25 monthly credits, where 1 credit is about 1 GB of storage,
 
 ## Notifications (push and email), all free
 
-Both channels are free and need no server. The static site cannot send anything by itself, so a scheduled **GitHub Actions** job does it (free for public repositories): it polls every 5 minutes, finds new announcements and events starting within the next hour, sends them, and marks each document (`notifiedAt`, `remindedAt`) so nothing is sent twice.
+Both channels are free and need no server. The static site cannot send anything by itself, so a scheduled **GitHub Actions** job does it (free for public repositories): it polls every 5 minutes, finds new chat messages, new announcements and events starting within the next hour, sends them, and records what it sent — `notifiedAt` on announcements, `remindedAt` on events, and a `chatAt` cursor in the `meta/notify` document for chat — so nothing is sent twice.
 
 | Piece | Service | Cost |
 | --- | --- | --- |
@@ -50,8 +50,22 @@ Both channels are free and need no server. The static site cannot send anything 
 
 ### What members get
 
-- **Push:** one notification per new announcement, and one when an event starts within the next hour. Tapping it opens the portal at that page. No message is sent for a member's own posts.
+- **Push:** one notification per new chat message (`New message from Alex`, with the text or "Sent a photo"), one per new announcement, and one when an event starts within the next hour. Tapping it opens the portal at that page. No message is sent for a member's own posts, on any channel. Chat notifications are push only — chat never goes into the email digest.
 - **Email:** one email per run, combining everything new for that member, with plain-text alternative and HTML escaping. Members who turn email off in **Settings** are skipped. If Brevo's daily allowance runs out, the job logs the failure and does not mark the item as sent, so the next run tries again.
+
+### Android: notifications only appear when Chrome is open
+
+This is a phone setting, not the portal. Chrome receives pushes through Android's shared push connection, and Android holds "normal priority" messages back while the phone is idle (screen off, unplugged, sitting still) — the backlog is delivered the moment the phone wakes or Chrome is opened. Two things fix it:
+
+1. **The job now sends high urgency push** (`Urgency: high` / Android high priority, short TTL), so Android wakes the device for a new chat message, announcement or reminder instead of waiting for you to touch the phone. Nothing to configure — it is in `scripts/notify.mjs`.
+2. **Stop Android from throttling Chrome:**
+   - **Settings → Apps → Chrome → Battery → Unrestricted** (on Android 12+ it may read **App battery usage**).
+   - Turn off **Battery saver** and **Data saver** while you are testing; both delay or block background delivery.
+   - Do **not** use **Force stop** on Chrome (or a "clean up" app that does), which cuts its push connection until the next launch.
+   - Install the portal to the home screen (**Chrome menu → Add to Home screen**) — `manifest.webmanifest` ships for this. Once installed, Chrome keeps it as an app with its own notification channel and delivery is more reliable.
+   - Make sure **Settings → Notifications** for the site are allowed and the notification channel is not set to silent.
+
+Check delivery with **Actions → Chapter notifications → Run workflow** while the phone is locked in another room; the notification should arrive within a few seconds of the run finishing, not when you next open Chrome.
 
 ### If emails do not arrive
 
@@ -76,7 +90,8 @@ Only items whose emails all went out are marked as sent, so a Brevo outage or a 
 
 
 - **iPhone/iPad:** Safari only delivers web push to apps installed on the home screen. The portal ships `manifest.webmanifest` and the `icon-*.png` icons for this: use **Share → Add to Home Screen**, then enable push from **Settings** inside the installed app.
-- **Delay:** there is no webhook, so the job only notices a new announcement on its next poll — normally within ~5 minutes, but GitHub delays or drops scheduled runs under load, so treat it as "within a few minutes" and never as instant. A freshly added schedule can also take a while to start; the **Run workflow** button in the Actions tab sends immediately. Note that the person who posts an announcement never receives their own notification. `REMIND_MINUTES` (default 60) controls how far ahead a reminder fires; `TIME_ZONE` (default `America/New_York`) controls how times are written in emails — both are set in `.github/workflows/notify.yml`.
+- **Delay:** there is no webhook, so the job only notices a new message on its next poll — normally within ~5 minutes, but GitHub delays or drops scheduled runs under load, so treat it as "within a few minutes" and never as instant. A freshly added schedule can also take a while to start; the **Run workflow** button in the Actions tab sends immediately. Instant push would need the sender's own browser or a server to fire FCM on the spot, which costs money or a second hosted service, so the free setup stays on the poll. Note that whoever posts a message never receives their own notification.
+- **Chat tuning:** `CHAT_MAX_AGE_MINUTES` (default 60) is how old a message can be and still be pushed, so a long outage does not replay hours of chat at once. The first run after this feature is deployed only records its starting point in `meta/notify` and pushes no history. `REMIND_MINUTES` (default 60) controls how far ahead a reminder fires; `TIME_ZONE` (default `America/New_York`) controls how times are written in emails — these are set in `.github/workflows/notify.yml`.
 - **Scheduled workflows can be paused** by GitHub after 60 days without repository activity; run the workflow manually or push any commit to resume.
 - **300 emails/day** is the Brevo free cap, so a chapter of ~20 members can handle many announcements per day. Nothing can bill you: Brevo, FCM and Actions are all on free tiers with no card on file.
 
