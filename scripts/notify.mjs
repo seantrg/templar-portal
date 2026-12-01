@@ -16,8 +16,24 @@
 const RAW_APP_URL = process.env.APP_URL || "https://seantrg.github.io/templar-portal/";
 const APP_URL = RAW_APP_URL.endsWith("/") ? RAW_APP_URL : RAW_APP_URL + "/";
 const TIME_ZONE = process.env.TIME_ZONE || "America/New_York";
-const SENDER_NAME = process.env.BREVO_SENDER_NAME || "Knight of the Holy Temple";
-const SENDER_EMAIL = process.env.BREVO_SENDER || "";
+/**
+ * Brevo rejects anything but a bare address in sender.email, and it does not
+ * trim, so a secret entered as `Name <a@b.c>`, in quotes, or with a trailing
+ * newline comes back as 400 "valid sender email required".
+ */
+function parseSender(value) {
+  const raw = String(value ?? "").trim().replace(/\s+/g, " ");
+  const angled = raw.match(/<\s*([^<>\s]+@[^<>\s]+)\s*>/);
+  const unquote = text => text.replace(/^["']+|["']+$/g, "").trim();
+  return {
+    email: unquote(angled ? angled[1] : raw),
+    name: angled ? unquote(raw.slice(0, angled.index)) : "",
+  };
+}
+const SENDER = parseSender(process.env.BREVO_SENDER);
+const SENDER_NAME = SENDER.name || process.env.BREVO_SENDER_NAME || "Knight of the Holy Temple";
+const SENDER_EMAIL = SENDER.email;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const DRY = process.env.DRY_RUN === "1";
 const TEST_EMAIL = process.env.TEST_EMAIL || "";
 const REMIND_MINUTES = Number(process.env.REMIND_MINUTES || 60);
@@ -152,6 +168,10 @@ async function sendEmail({ to, name, announcements, reminders }) {
   }
   if (!process.env.BREVO_API_KEY) throw new Error("BREVO_API_KEY is not set");
   if (!SENDER_EMAIL) throw new Error("BREVO_SENDER is not set");
+  if (!EMAIL_RE.test(SENDER_EMAIL))
+    throw new Error(
+      `BREVO_SENDER must be only the verified address, but it is "${SENDER_EMAIL.slice(0, 80)}". Set the secret to just the address, e.g. chapter@gmail.com`
+    );
   const response = await fetch("https://api.brevo.com/v3/smtp/email", {
     method: "POST",
     headers: { "api-key": process.env.BREVO_API_KEY, "content-type": "application/json", accept: "application/json" },
@@ -237,7 +257,7 @@ async function main() {
     if (members.length)
       log("email: off, so these items get marked as sent anyway to avoid repeating push; clear notifiedAt/remindedAt in Firestore to replay them by email later.");
   } else {
-    log(`email: sending to ${members.length} active member(s) via Brevo.`);
+    log(`email: sending to ${members.length} active member(s) via Brevo as ${SENDER_EMAIL}.`);
   }
 
   let emailed = 0;
@@ -303,6 +323,12 @@ async function selfTest() {
   assert(digestSubject({ announcements: [anns[0]], reminders: [] }) === "Announcement: Retreat", "single announcement subject");
   assert(digestSubject({ announcements: anns.slice(0, 2), reminders: [] }).includes("2 chapter updates"), "digest subject for several items");
   assert(digestText({ name: "Alex", announcements: [anns[0]], reminders: [] }).includes("Open the portal"), "plain-text alternative is present");
+
+  assert(parseSender("  Knight of the Temple <officers@example.com>\n").email === "officers@example.com", "sender display name is split off the address");
+  assert(parseSender("  Knight of the Temple <officers@example.com>\n").name === "Knight of the Temple", "sender display name is kept as the sender name");
+  assert(parseSender('"officers@example.com"').email === "officers@example.com", "a quoted sender is unquoted");
+  assert(parseSender(" officers@example.com ").email === "officers@example.com", "a padded sender is trimmed");
+  assert(!EMAIL_RE.test("Knight <officers@example.com>"), "a display-name string is not accepted as the sender address");
 
   // Brevo request shape and error reporting, with fetch stubbed so nothing is sent.
   if (SENDER_EMAIL && !DRY) {

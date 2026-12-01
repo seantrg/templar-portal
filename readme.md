@@ -41,7 +41,7 @@ Both channels are free and need no server. The static site cannot send anything 
 
 1. **Web push key.** Firebase console → **Project settings → Cloud Messaging → Web configuration → Web Push certificates → Generate key pair**. Paste the public key into `pushConfig.vapidKey` in `firebase-config.js`. Push is off with a setup note until you do.
 2. **Service account.** Firebase console → **Project settings → Service accounts → Generate new private key**. Copy the whole JSON file contents into a GitHub secret named `FIREBASE_SERVICE_ACCOUNT` (**Settings → Secrets and variables → Actions → New repository secret**). This lets the job read Firestore and send push; it is never shipped to the browser.
-3. **Email sender.** Create a free Brevo account (<https://www.brevo.com>), verify a sender address under **Senders, Domains & IPs → Senders**, and add two secrets: `BREVO_API_KEY` (from **SMTP & API → API keys**) and `BREVO_SENDER` (the verified address). No domain is needed — a single verified sender can email anyone on the roster.
+3. **Email sender.** Create a free Brevo account (<https://www.brevo.com>), verify a sender address under **Senders, Domains & IPs → Senders**, and add two secrets: `BREVO_API_KEY` (from **SMTP & API → API keys**) and `BREVO_SENDER` — paste **only the address**, with no display name, quotes or trailing blank line, because Brevo rejects anything else in the sender field. No domain is needed — a single verified sender can email anyone on the roster.
 4. **Publish the rules** under **Firestore Database → Rules**; they add the `pushSubs` collection.
 5. Open **Actions → Chapter notifications → Run workflow** to run it once, then press **Enable on this device** under **Settings** on each device that should receive push.
 
@@ -64,7 +64,8 @@ Push working but email not is almost always a Brevo setting, not the portal. Get
 | --- | --- | --- |
 | `email: skipped. Add the BREVO_API_KEY …` | A secret is missing or named differently | Re-add both repository secrets, exactly `BREVO_API_KEY` and `BREVO_SENDER` |
 | `Brevo 401` | API key wrong, revoked or has a trailing space/newline | Create a new key under **SMTP & API → API keys** and replace the secret |
-| `Brevo 400` mentioning `sender` | The `BREVO_SENDER` address is not a verified sender | Verify it under **Senders, Domains & IPs → Senders** (6-digit code by email) |
+| `Brevo 400` `valid sender email required` | The `BREVO_SENDER` secret is not a bare address — a display name, quotes or a pasted newline came with it | Set the secret to just `you@example.com` (a `Name <you@example.com>` wrapper is stripped automatically) |
+| `Brevo 400` `sender not valid` / `not verified` | The address is well-formed but not a verified sender | Verify it under **Senders, Domains & IPs → Senders** (6-digit code by email) |
 | `Brevo 403` | The account is not allowed to send, or the key lacks transactional permission | Check the API key's permissions, or the Brevo account's status banner |
 | `Test email: accepted` but nothing in the inbox | Delivered but filtered | Look in spam, and in Brevo **Transactional → Logs** for the real delivery event |
 
