@@ -12,7 +12,7 @@ export const firebaseConfig = {
 // > Web Push certificates > Generate key pair, then paste the public key here.
 // Empty means the push button stays off with a setup note.
 export const pushConfig = {
-  vapidKey: "",
+  vapidKey: "BLg12tKG6C79r9WJvqnI7KyPRWNJRqPrTAfpESGyJqOCPKVe9s8r5_JUhPvRE4ubdhyPa4Co931CkygnkF6xj8A",
 };
 
 // Free photo and video hosting for chat (Cloudinary's free plan, no credit card).
