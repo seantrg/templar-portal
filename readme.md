@@ -5,7 +5,8 @@
 **Preferences → Settings** holds appearance and account options:
 
 - **Theme** — System, Light or Dark. System follows the device's light/dark setting and updates when it changes. The choice is saved on the member's roster document (`theme` field), so it follows them to any device. A `localStorage` copy (key `kht-theme`) is only a cache so the page paints the right theme before Firestore answers and avoids a flash.
-- **Notifications** — the same email-announcement preference shown on the profile, saved to the member's roster document.
+- **Push notifications** — per device. The button requests browser permission, registers `firebase-messaging-sw.js`, and stores the FCM token in the `pushSubs` collection. Signing out removes the device's subscription.
+- **Email notifications** — the same `notify` preference shown on the profile, saved to the member's roster document. The notification job only emails members where `notify` is not `false`.
 - **Account** — shortcuts to edit your profile or sign out.
 
 Because the theme lives on the roster document, the updated `firestore.rules` must be published in **Firebase Console → Firestore Database → Rules**. Until then a theme change applies in that browser only, and the app tells you so.
@@ -25,6 +26,40 @@ Firebase Storage is deliberately **not** used: creating a bucket on a new projec
 Photos are resized to at most 1600 px and re-encoded as JPEG in the browser before upload, and must end up 5 MB or smaller; videos are sent as-is and must be 25 MB or smaller. Images are delivered through `f_auto,q_auto,w_1600,c_limit` to keep bandwidth credits low. If `mediaConfig` is empty the attach button is disabled and the chat shows a setup note.
 
 The free plan gives 25 monthly credits, where 1 credit is about 1 GB of storage, 1 GB of image bandwidth, or 1,000 transformations. Deleting a chat message removes the message record, but unsigned uploads cannot be deleted from the browser without an API secret, so the file stays in the Cloudinary Media Library until you remove it there.
+
+## Notifications (push and email), all free
+
+Both channels are free and need no server. The static site cannot send anything by itself, so a scheduled **GitHub Actions** job does it (free for public repositories): it runs every 10 minutes, finds new announcements and events starting within the next hour, sends them, and marks each document (`notifiedAt`, `remindedAt`) so nothing is sent twice.
+
+| Piece | Service | Cost |
+| --- | --- | --- |
+| Push delivery | Firebase Cloud Messaging | No-cost Firebase product, on Spark |
+| Push scheduler and sender | GitHub Actions | Free for public repositories |
+| Email delivery | Brevo free plan | 300 sends/day, no card |
+
+### One-time setup
+
+1. **Web push key.** Firebase console → **Project settings → Cloud Messaging → Web configuration → Web Push certificates → Generate key pair**. Paste the public key into `pushConfig.vapidKey` in `firebase-config.js`. Push is off with a setup note until you do.
+2. **Service account.** Firebase console → **Project settings → Service accounts → Generate new private key**. Copy the whole JSON file contents into a GitHub secret named `FIREBASE_SERVICE_ACCOUNT` (**Settings → Secrets and variables → Actions → New repository secret**). This lets the job read Firestore and send push; it is never shipped to the browser.
+3. **Email sender.** Create a free Brevo account (<https://www.brevo.com>), verify a sender address under **Senders, Domains & IPs → Senders**, and add two secrets: `BREVO_API_KEY` (from **SMTP & API → API keys**) and `BREVO_SENDER` (the verified address). No domain is needed — a single verified sender can email anyone on the roster.
+4. **Publish the rules** under **Firestore Database → Rules**; they add the `pushSubs` collection.
+5. Open **Actions → Chapter notifications → Run workflow** to run it once, then press **Enable on this device** under **Settings** on each device that should receive push.
+
+`firebase-messaging-sw.js` repeats the project settings because a service worker cannot import an ES module. If you ever change `firebase-config.js`, update that file to match.
+
+### What members get
+
+- **Push:** one notification per new announcement, and one when an event starts within the next hour. Tapping it opens the portal at that page. No message is sent for a member's own posts.
+- **Email:** one email per run, combining everything new for that member, with plain-text alternative and HTML escaping. Members who turn email off in **Settings** are skipped. If Brevo's daily allowance runs out, the job logs the failure and does not mark the item as sent, so the next run tries again.
+
+### Limits and caveats
+
+- **iPhone/iPad:** Safari only delivers web push to apps installed on the home screen. The portal ships `manifest.webmanifest` and the `icon-*.png` icons for this: use **Share → Add to Home Screen**, then enable push from **Settings** inside the installed app.
+- **Delay:** reminders and emails can be up to ~10 minutes late because GitHub's scheduler is not real-time. `REMIND_MINUTES` (default 60) controls how far ahead a reminder fires; `TIME_ZONE` (default `America/New_York`) controls how times are written in emails — both are set in `.github/workflows/notify.yml`.
+- **Scheduled workflows can be paused** by GitHub after 60 days without repository activity; run the workflow manually or push any commit to resume.
+- **300 emails/day** is the Brevo free cap, so a chapter of ~20 members can handle many announcements per day. Nothing can bill you: Brevo, FCM and Actions are all on free tiers with no card on file.
+
+`node scripts/notify.mjs --self-test` checks the reminder window, announcement filtering, subject lines and HTML escaping without credentials or network.
 
 ## Admin panel
 

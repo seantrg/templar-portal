@@ -1,0 +1,34 @@
+name: Chapter notifications
+
+# Free scheduler: GitHub Actions is free for public repositories, so the static
+# portal needs no server. Runs every 10 minutes plus a manual button.
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chapter-notifications
+  cancel-in-progress: false
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install Firebase Admin SDK
+        run: npm install --no-save --no-package-lock firebase-admin@12
+      - name: Send announcements and event reminders
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          BREVO_API_KEY: ${{ secrets.BREVO_API_KEY }}
+          BREVO_SENDER: ${{ secrets.BREVO_SENDER }}
+          APP_URL: https://seantrg.github.io/templar-portal/
+          TIME_ZONE: America/New_York
+        run: node scripts/notify.mjs

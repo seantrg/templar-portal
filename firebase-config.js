@@ -3,7 +3,16 @@ export const firebaseConfig = {
   apiKey: "AIzaSyAL75CWEyafnVXAN0vUteqefAesmuJTpO4",
   authDomain: "templar-portal-database.firebaseapp.com",
   projectId: "templar-portal-database",
+  messagingSenderId: "20032048574",
   appId: "1:20032048574:web:7ae106aa84d298c837fdef"
+};
+
+// Free web push (Firebase Cloud Messaging, no-cost on the Spark plan).
+// Firebase console > Project settings > Cloud Messaging > Web configuration
+// > Web Push certificates > Generate key pair, then paste the public key here.
+// Empty means the push button stays off with a setup note.
+export const pushConfig = {
+  vapidKey: "",
 };
 
 // Free photo and video hosting for chat (Cloudinary's free plan, no credit card).

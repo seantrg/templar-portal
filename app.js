@@ -1,4 +1,4 @@
-import {firebaseConfig,mediaConfig} from "./firebase-config.js";
+import {firebaseConfig,mediaConfig,pushConfig} from "./firebase-config.js";
 const demo=new URLSearchParams(location.search).get("demo")==="check-in";
 const firebase=demo?await import("./check-in-demo.js"):Object.assign({},...await Promise.all([
   import("https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js"),
@@ -406,11 +406,49 @@ const setTheme=p=>{
   try{localStorage.setItem(THEME_KEY,themeChoice)}catch{}
 };
 setTheme(themeChoice);
+
+/* ---------- free push (Firebase Cloud Messaging) ---------- */
+const PUSH_KEY="kht-push";
+const pushOn=()=>{try{return !!localStorage.getItem(PUSH_KEY)}catch{return false}};
+const pushSupported=()=>!!pushConfig.vapidKey&&"Notification" in window&&"serviceWorker" in navigator
+  &&(location.protocol==="https:"||["localhost","127.0.0.1"].includes(location.hostname));
+async function messagingClient(){
+  const m=await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-messaging.js");
+  return {m,msg:m.getMessaging(auth.app)};
+}
+async function enablePush(){
+  if(!pushSupported())throw new Error("Web push is not set up yet — add a free Firebase VAPID key to firebase-config.js.");
+  if((await Notification.requestPermission())!=="granted")throw new Error("Notifications were not allowed for this site.");
+  const reg=await navigator.serviceWorker.register("./firebase-messaging-sw.js",{scope:"./"});
+  await navigator.serviceWorker.ready;
+  const {m,msg}=await messagingClient();
+  const token=await m.getToken(msg,{vapidKey:pushConfig.vapidKey,serviceWorkerRegistration:reg});
+  if(!token)throw new Error("This browser did not return a push token.");
+  await setDoc(doc(db,"pushSubs",token),{email,name:me.name,at:serverTimestamp()});
+  try{localStorage.setItem(PUSH_KEY,token)}catch{}
+  m.onMessage(msg,payload=>{const n=payload.notification;if(n?.title)toast(n.title)});
+}
+async function disablePush(){
+  const token=pushOn();
+  if(token)try{await deleteDoc(doc(db,"pushSubs",token))}catch{}
+  try{const {m,msg}=await messagingClient();await m.deleteToken(msg)}catch{}
+  try{localStorage.removeItem(PUSH_KEY)}catch{}
+}
+// Signing out also drops this device's subscription so alerts stop arriving.
+const logout=async()=>{if(pushOn())await disablePush();signOut(auth)};
+
 V.settings=()=>{
   const pref=themeChoice;
+  const perm=(()=>{try{return Notification.permission}catch{return "denied"}})();
+  const pushState=pushOn();
   main.innerHTML=head("Settings","Appearance, notifications, and account options.")
     +card(`<h3>Appearance</h3><p class="note">Saved to your account, so it follows you to any device. System follows your device's light or dark setting.</p><div class="seg" id="thm" role="group" aria-label="Theme">${THEMES.map(([v,l])=>`<button class="${pref===v?"on":""}" data-thm="${v}" aria-pressed="${pref===v}">${l}</button>`).join("")}</div>`)
-    +card(`<h3>Notifications</h3><label class="chk"><input type="checkbox" id="nt"${me.notify!==false?" checked":""}> Email notifications for announcements &amp; events</label>`)
+    +card(`<h3>Push notifications</h3><p class="note">Free alerts in this browser for new announcements and events starting soon.</p>`
+      +(!pushConfig.vapidKey?`<p class="note">Not configured yet — add a free Firebase web push key (<code>vapidKey</code>) to <code>firebase-config.js</code> and reload. See the readme.</p>`
+        :!pushSupported()?`<p class="note">This browser cannot receive web push; it needs HTTPS, service workers, and notifications.</p>`
+        :perm==="denied"?`<p class="note">Notifications are blocked for this site. Allow them in your browser's site settings, then reload this page.</p>`
+        :`<div class="acts"><button class="ghost" id="pu">${pushState?"Turn off on this device":"Enable on this device"}</button><span class="pill">${pushState?"On":"Off"}</span></div><p class="note">On iPhone, add the portal to your home screen first: Safari only delivers web push to installed apps.</p>`))
+    +card(`<h3>Email notifications</h3><label class="chk"><input type="checkbox" id="nt"${me.notify!==false?" checked":""}> Email me announcements and event reminders</label><p class="note">Sent by the chapter's notification job, so no member sees another's address.</p>`)
     +card(`<h3>Account</h3><p><b>${esc(me.name)}</b><br><small>${esc(email)} • ${esc(me.role||"member")}</small></p><div class="acts"><a class="ghost" href="#profile">Edit profile</a><button class="ghost" id="so2">Sign out</button></div>`);
   $("#thm").querySelectorAll("[data-thm]").forEach(b=>b.onclick=async()=>{
     const p=b.dataset.thm,text=b.textContent;
@@ -419,7 +457,16 @@ V.settings=()=>{
     catch(x){toast(x.code==="permission-denied"?"Applied in this browser only. Publish the updated Firestore rules to save it to your account.":x.message)}
   });
   $("#nt").onchange=async e=>{const v=e.target.checked;try{await updateDoc(doc(db,"roster",email),{notify:v});me.notify=v;toast(v?"Email notifications on.":"Email notifications off.")}catch(x){toast(x.message);e.target.checked=!v}};
-  $("#so2").onclick=()=>signOut(auth);
+  const pu=$("#pu");
+  if(pu)pu.onclick=async()=>{
+    pu.disabled=true;
+    try{
+      if(pushOn()){await disablePush();toast("Push notifications are off on this device.")}
+      else{await enablePush();toast("Push notifications are on for this device.")}
+      V.settings();
+    }catch(x){toast(x.message);pu.disabled=false}
+  };
+  $("#so2").onclick=logout;
 };
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change",()=>{if(themeChoice==="system")paintTheme("system")});
 
@@ -556,7 +603,7 @@ function shell(){
   $("#nav").innerHTML=`<div class="brand"><span class="cross">✠</span><div><b>KHT Portal</b><i>${esc(me.role)}</i></div></div>`
     +groups.map(([g,it])=>`<h4>${g}</h4>`+it.map(([id,l,ic])=>`<a href="#${id}" data-v="${id}"><span>${ic}</span>${l}</a>`).join("")).join("")
     +`<div class="who"><a href="#profile" class="pl">${avatar()}<div><b>${esc(me.name)}</b><small>${esc(email)}</small></div></a><button id="out" title="Sign out" aria-label="Sign out">⎋</button></div>`;
-  $("#out").onclick=()=>signOut(auth);
+  $("#out").onclick=logout;
 }
 
 async function deny(u){
@@ -566,7 +613,7 @@ async function deny(u){
   $("#denybox").innerHTML=`<div class="cross">✠</div><h1>Access required</h1><p>${esc(email)} is not on the chapter roster.</p>`
     +(pending?`<p><b>Your request is pending.</b> An administrator will approve it.</p>`:`<button class="btn wide" id="req">Request access</button>`)
     +`<button class="ghost wide" id="so" style="margin-top:.6rem">Sign out</button>`;
-  $("#so").onclick=()=>signOut(auth);
+  $("#so").onclick=logout;
   if(!pending)$("#req").onclick=async()=>{try{await setDoc(doc(db,"accessRequests",email),{name:u.displayName||email,at:serverTimestamp()});deny(u)}catch(x){toast(x.message)}};
 }
 

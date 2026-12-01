@@ -1,0 +1,14 @@
+{
+  "name": "Knights of the Holy Temple Portal",
+  "short_name": "KHT Portal",
+  "description": "Chapter announcements, events, chat, and service hours.",
+  "start_url": "./#dashboard",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#13263c",
+  "theme_color": "#13263c",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+  ]
+}

@@ -27,6 +27,16 @@ service cloud.firestore {
       allow list: if officer();
       allow delete: if admin();
     }
+    // Push subscriptions: a member writes only their own device token, and no
+    // client can list them. The notification job reads them as an admin.
+    match /pushSubs/{t} {
+      allow read: if false;
+      allow create, update: if member() && request.resource.data.email == em()
+        && request.resource.data.keys().hasOnly(['email', 'name', 'at'])
+        && request.resource.data.name is string && request.resource.data.name.size() <= 80
+        && request.resource.data.at == request.time;
+      allow delete: if member() && resource.data.email == em();
+    }
     match /announcements/{i} { allow read: if member(); allow write: if officer(); }
     match /events/{i}        { allow read: if member(); allow write: if officer(); }
     match /committees/{i}    { allow read: if member(); allow write: if officer(); }
