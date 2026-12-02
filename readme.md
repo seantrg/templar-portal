@@ -7,8 +7,9 @@
 - **Theme** — System, Light or Dark. System follows the device's light/dark setting and updates when it changes. The choice is saved on the member's roster document (`theme` field), so it follows them to any device. A `localStorage` copy (key `kht-theme`) is only a cache so the page paints the right theme before Firestore answers and avoids a flash.
 - **Push notifications** — per device. The button requests browser permission, registers `firebase-messaging-sw.js`, and stores the FCM token in the `pushSubs` collection. Alerts cover new chat messages, new announcements and events starting soon. Signing out removes the device's subscription.
 - **Email notifications** — the same `notify` preference shown on the profile, saved to the member's roster document. The notification job only emails members where `notify` is not `false`.
-- **Help & feedback** — **Report a bug** opens the chapter's Google Form (<https://forms.gle/pCiqfvAxJLsv77m17>) in a new tab, so a report does not interrupt what the member was doing.
 - **Account** — shortcuts to edit your profile or sign out.
+
+The sidebar footer, under the member's name, has **Report a bug**, which opens the chapter's Google Form (<https://forms.gle/pCiqfvAxJLsv77m17>) in a new tab, so a report does not interrupt what the member was doing.
 
 Because the theme lives on the roster document, the updated `firestore.rules` must be published in **Firebase Console → Firestore Database → Rules**. Until then a theme change applies in that browser only, and the app tells you so.
 

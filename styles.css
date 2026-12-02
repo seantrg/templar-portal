@@ -36,6 +36,8 @@ textarea{min-height:90px}
 .who div{min-width:0;flex:1}.who b{display:block;color:#fff}.who small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#9a9aa3}
 .av{width:34px;height:34px;border-radius:50%;background:var(--red);color:#fff;display:grid;place-items:center;font-weight:600}
 .who button{background:none;border:0;color:#d4d4d8;font-size:1.2rem;cursor:pointer}
+#nav .bug{font-size:.78rem;color:#8a8a93;padding:.5rem .7rem 0;border-radius:6px}
+#nav .bug:hover{color:#fff}
 #bar{display:none}
 main{padding:1.5rem;max-width:1100px}
 .ph{display:flex;justify-content:space-between;gap:1rem;align-items:flex-start;margin-bottom:1rem;flex-wrap:wrap}
